@@ -121,3 +121,20 @@ def test_load_is_logged_until_cancelled() -> None:
     loads = [e for e in logs if e["event"] == "computer_load"]
     assert loads
     assert all(e["lag_ms"] >= 0 and 0 <= e.get("cpu", 0) <= 100 for e in loads)
+
+
+def test_the_agent_goes_one_step_ahead_of_other_programs():
+    """In a process of its own, so that the tests keep their priority."""
+    import subprocess
+    import sys
+
+    code = (
+        "import ctypes; from gameplay_agent.run_info import ask_for_priority as ask; asked = ask();"
+        "k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = ctypes.c_void_p;"
+        "k.GetPriorityClass.argtypes = (ctypes.c_void_p,);"
+        "print(asked, k.GetPriorityClass(k.GetCurrentProcess()) == 0x8000)"
+        if sys.platform == "win32"
+        else "from gameplay_agent.run_info import ask_for_priority as ask; print(ask())"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert done.stdout.split() == (["True", "True"] if sys.platform == "win32" else ["False"])

@@ -14,6 +14,7 @@ from .logging_setup import configure_logging
 from .providers import ExecutorProvider
 from .providers.policy import PolicyAdvisor
 from .providers.wire_factory import make_wire
+from .run_info import ask_for_priority
 from .window_link import hold_on
 
 # Console only until main() adds the run file.
@@ -125,6 +126,7 @@ def main() -> None:
     if sys.platform == "win32" and not _checks_passed(skip=args.skip_checks):
         return
 
+    ask_for_priority()
     try:
         asyncio.run(main_async(args))
     except KeyboardInterrupt:

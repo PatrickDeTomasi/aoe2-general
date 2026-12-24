@@ -731,6 +731,10 @@ _ENGINES: dict[str, RapidOCR] = {}
 _ENGINE_LOCK = threading.Lock()
 
 
+# On every core, as it does by itself, it took a third of the processor from the game and
+# from the detector, and read no faster: 604 ms on 16 threads, 524 ms on 4 (24 December).
+_OCR_THREADS = {"intra_op_num_threads": 4, "inter_op_num_threads": 1}
+
 # RapidOCR's stock `limit_type: min` scales an image UP until its shortest side
 # reaches 736, so a 552x336 field crop became 1216x736 and the 6 field reads cost
 # more pixels than the whole screenshot. Capping the LONGEST side leaves the crop
@@ -742,9 +746,11 @@ def _engine(name: str) -> RapidOCR:
             from rapidocr_onnxruntime import RapidOCR
 
             _ENGINES[name] = (
-                RapidOCR(det_limit_type="max", det_limit_side_len=3072, use_cls=False)
+                RapidOCR(
+                    det_limit_type="max", det_limit_side_len=3072, use_cls=False, **_OCR_THREADS
+                )
                 if name == "field"
-                else RapidOCR()
+                else RapidOCR(**_OCR_THREADS)
             )
         return _ENGINES[name]
 

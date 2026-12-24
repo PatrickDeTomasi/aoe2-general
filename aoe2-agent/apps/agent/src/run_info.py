@@ -108,6 +108,23 @@ def _computer() -> tuple[float, float, int, int] | None:
     return seconds(idle), seconds(kernel) + seconds(user), memory.load, memory.free >> 20
 
 
+_ABOVE_NORMAL = 0x8000
+
+
+def ask_for_priority() -> bool:
+    """Put this process one step ahead of the others; whether Windows did.
+
+    Beside the game each look at the screen took 1,050 ms and at times 2,230; with this
+    700 and 970 (24 December). Claude, started from here, stays at the normal step.
+    """
+    if sys.platform != "win32":
+        return False
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    return bool(kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), _ABOVE_NORMAL))
+
+
 async def watch_load(every: float = _LOAD_SECONDS) -> None:
     """Log the load until cancelled.
 
@@ -138,4 +155,4 @@ async def watch_load(every: float = _LOAD_SECONDS) -> None:
         before, own_before, started = now, own, ended
 
 
-__all__ = ["code_version", "log_run_info", "watch_load"]
+__all__ = ["ask_for_priority", "code_version", "log_run_info", "watch_load"]
