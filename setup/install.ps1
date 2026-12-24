@@ -43,7 +43,7 @@ try {
         Copy-Item "$work\new\aoe2-general\*" $Root -Recurse -Force
         Remove-Item $work -Recurse -Force
         # The new version may install differently, so its own installer finishes the job.
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'setup\install.ps1')
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root 'setup\install.ps1') @(if ($Quiet) { '-Quiet' })
         exit $LASTEXITCODE
     }
 
