@@ -1242,7 +1242,7 @@ _GOTO_KEYS["blacksmith"] = ("s", ("ctrl",))
 _GOTO_KEYS["market"] = ("m", ("ctrl",))
 # Looked for this long after it could stand, in shares of its building time; and given up,
 # to be built anew, after that long. A crew of five needs under half the time of one.
-_OVERDUE_FROM, _OVERDUE_UNTIL = 0.8, 6.0
+_OVERDUE_FROM, _OVERDUE_UNTIL = 0.8, 4.0
 _CHECK_AGAIN_SECONDS = 6.0
 
 
@@ -5061,18 +5061,58 @@ async def _send_crew(building: str, point: tuple[int, int]) -> int:
 
 
 async def _crew_to_site(building: str) -> int:
-    """Send a crew to the last paid site of `building`, if the Town Center is in view."""
-    home = _resolve_target_class("town_center")
+    """Send a crew to the last paid site of `building`, or a kept builder when no workers are
+    seen together; how many went.
+
+    The look whether it stands ends the view the Town Center was seen in. No crew was sent
+    then: a barracks paid at 14:18 stood unbuilt through 25 looks, and at 21:00 a raid met no
+    soldier beside 1,089 wood (24 December).
+    """
     ledger = current_ledger()
     site = next(
         (s for s in reversed([*ledger.sites, *ledger.pending_placements])
          if s.building_class == building and s.home_offset is not None),
         None,
     )
-    if home is None or site is None or site.home_offset is None:
+    if site is None or site.home_offset is None or ledger.bell_rung_at is not None:
+        log.info("no_crew_to_site", building=building, site=site is not None)
+        return 0
+    if _now() - ledger.crew_sent.get(building, -_CREW_AGAIN_SECONDS) < _CREW_AGAIN_SECONDS:
+        return 0
+    home = _resolve_target_class("town_center")
+    if home is None:
+        await execute_action(
+            {"type": "press", "key": "h", "rescan": True, "intent": f"Show the TC (finish the {building})"}
+        )
+        home = _resolve_target_class("town_center")
+    if home is None:
+        log.info("no_crew_to_site", building=building, site=True, home=False)
         return 0
     point = (home[0] + site.home_offset[0], home[1] + site.home_offset[1])
-    return await _send_crew(building, point) if _layout().on_map(point) else 0
+    if not _layout().on_map(point):
+        log.info("no_crew_to_site", building=building, site=True, home=True, point=point)
+        return 0
+    return await _send_crew(building, point) or await _send_builder(building, point)
+
+
+async def _send_builder(building: str, point: tuple[int, int]) -> int:
+    """Send the kept builder who is free the soonest to the foundation at `point`."""
+    ledger = current_ledger()
+    if not ledger.builders or _platform == "macos":
+        return 0
+    key = min(ledger.builders, key=lambda group: ledger.builders[group])
+    selected = await _handle_press(
+        {"key": key, "selection_only": True, "opens_menu": True}, f"Select builder {key} for the {building}"
+    )
+    if not selected.success:
+        return 0
+    _check_controls()
+    await _mouse_click(*_translate(*point), "right")
+    ledger.crew_sent[building] = _now()
+    ledger.builders[key] = _now() + _construction_seconds(building)
+    log.info("builder_sent", building=building, builder=key, point=point)
+    await _handle_press({"key": "h", "opens_menu": True}, "Select TC after the builder")
+    return 1
 
 
 def _builder_target(
@@ -5170,7 +5210,9 @@ async def _back_to_sites() -> None:
         visited.append(site)
     ledger.sites = [
         site for site in ledger.sites
-        if site not in visited and _now() - (site.noted_at or 0) < _SITE_KEPT_SECONDS
+        # One still unproven is kept: a crew may have to finish it.
+        if (site not in visited or (asked_by_key(site.building_class) and site.building_class in ledger.building_purchases))
+        and _now() - (site.noted_at or 0) < _SITE_KEPT_SECONDS
     ]
     if visited:
         log.info("back_to_sites", buildings=[site.building_class for site in visited])

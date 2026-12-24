@@ -99,3 +99,58 @@ def test_a_blacksmith_whose_payment_was_never_seen_is_proved_too(ledger, monkeyp
     now[0] = 101.0 + ex._construction_seconds("blacksmith") * 1.2
     assert _look(monkeypatch, None) == [("blacksmith", "s", ("ctrl",))]
     assert "blacksmith" in ledger.buildings_confirmed and not ledger.pending_placements
+
+
+@pytest.fixture
+def site(ledger, paid, monkeypatch):
+    """A paid barracks, and a view that was lost by the look for it."""
+    ledger.sites.append(ex._PendingPlacement(
+        "barracks", "wood", 175, 190, 1, home_offset=(300, -100), noted_at=100.0
+    ))
+    home, pressed = [None], []
+
+    async def press(action):
+        pressed.append(action["key"])
+        home[0] = (900, 500)
+        return ex.ActionResult(True, "ok")
+
+    monkeypatch.setattr(ex, "execute_action", press)
+    monkeypatch.setattr(ex, "_resolve_target_class", lambda _name: home[0])
+    return pressed
+
+
+def test_the_crew_finds_the_site_after_the_view_was_lost(site, monkeypatch):
+    """25 looks sent nobody, and the raid met no soldier (24 December)."""
+    sent = []
+
+    async def crew(building, point):
+        sent.append((building, point))
+        return 4
+
+    monkeypatch.setattr(ex, "_send_crew", crew)
+    assert _run(ex._crew_to_site("barracks")) == 4
+    assert site == ["h"] and sent == [("barracks", (1200, 400))]
+
+
+def test_a_kept_builder_goes_when_no_crew_is_seen(ledger, site, monkeypatch):
+    ledger.builders = {"6": 500.0, "5": 0.0}
+    keys, clicks = [], []
+
+    async def nobody(_building, _point):
+        return 0
+
+    async def key(action, _intent):
+        keys.append(action["key"])
+        return ex.ActionResult(True, "ok")
+
+    async def click(x, y, button):
+        clicks.append((x, y, button))
+
+    monkeypatch.setattr(ex, "_send_crew", nobody)
+    monkeypatch.setattr(ex, "_handle_press", key)
+    monkeypatch.setattr(ex, "_mouse_click", click)
+    monkeypatch.setattr(ex, "_check_controls", lambda: None)
+    monkeypatch.setattr(ex, "_translate", lambda x, y: (x, y))
+    assert _run(ex._crew_to_site("barracks")) == 1
+    assert keys == ["5", "h"] and clicks == [(1200, 400, "right")]
+    assert _run(ex._crew_to_site("barracks")) == 0  # He is on his way.
