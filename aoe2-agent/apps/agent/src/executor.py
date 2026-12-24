@@ -3336,6 +3336,8 @@ async def _previewed_placement(
         )
         return ("", hover.accepted)
     if not hover.any_drawn:
+        if await _build_keys_again(action_dict, name, menu, key):
+            return await _previewed_placement({**action_dict, "builder": None}, capture)
         # Live, three markets were clicked with no market on the cursor and refused.
         log.warning("placement_preview_missing", building=name, tried=hover.tried)
         return (f"no {name} on the cursor: its build key didn't take", None)
@@ -3344,6 +3346,37 @@ async def _previewed_placement(
         f"no valid ground in view for the {name}: the preview was red at {hover.tried} spots",
         None,
     )
+
+
+async def _build_keys_again(
+    action_dict: Mapping[str, object], name: str, menu: str, key: str
+) -> bool:
+    """Select the builder anew and press the build keys again; whether that was possible.
+
+    The game missed a key twice in a row: the archery range never came to the cursor, and
+    400 gold lay unspent through the raid at 21:30 (match ten, 24 December). Selecting him
+    closes whatever menu the first key left open.
+    """
+    builder = action_dict.get("builder")
+    if not isinstance(builder, str) or builder not in current_ledger().builders:
+        return False
+    log.info("build_keys_again", building=name, builder=builder)
+    presses: tuple[dict[str, object], ...] = (
+        {"key": builder, "own_group": True, "opens_menu": True},
+        {"key": menu, "opens_menu": True},
+        {"key": key, "opens_menu": True},
+    )
+    for press in presses:
+        if not (await _handle_press(press, f"Build keys again ({name})")).success:
+            return False
+        await asyncio.sleep(_KEYS_AGAIN_PAUSE)
+    return True
+
+
+# Longer than one picture of the game takes, even at 10 a second.
+_KEYS_AGAIN_PAUSE = 0.12
+# So many spots without a building on the cursor show that there is none.
+_SPOTS_WITHOUT_PREVIEW = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -3389,6 +3422,8 @@ async def _hover_candidates(
             red.append(point)
             if footprint.preview is PreviewKind.OUTLINE and len(red) == 1:
                 _keep_refusal_picture(without, with_preview, region)
+        if not any_drawn and tried >= _SPOTS_WITHOUT_PREVIEW:
+            return _Hover(None, tried, any_drawn=False, red=())
     return _Hover(None, len(candidates), any_drawn, tuple(red))
 
 
@@ -4898,6 +4933,8 @@ async def _handle_build(
     elif selection_index and (click := _builder_in_view(building_name or "", intent)):
         steps, selection_index = [click, *build_menu_steps(key, intent, menu=menu)], 0
     for index, step in enumerate(steps):
+        if step.get("auto_placement") is True:
+            step = {**step, "builder": builder}
         if building_name in (_HOUSE_CLASS, "farm") and step.get("auto_placement") is True:
             result = await (_place_houses if building_name == _HOUSE_CLASS else _place_farm_row)(
                 step, intent
@@ -8004,6 +8041,8 @@ async def execute_action(action: dict[str, object] | Action) -> ActionResult:
         for note in ("opens_menu", "keeps_view", "own_group"):  # The executor's own, not in the model.
             if action.get(note) is True:
                 action_dict[note] = True
+        if isinstance(action.get("builder"), str):  # Who holds the building; the executor's too.
+            action_dict["builder"] = action["builder"]
 
     action_type_raw = action_dict.get("type", "")
     intent_raw = action_dict.get("intent", "")

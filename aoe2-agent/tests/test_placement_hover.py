@@ -114,3 +114,56 @@ def test_refused_ground_is_forgotten_after_five_minutes(monkeypatch: pytest.Monk
         assert not ex._near_refused((1000, 900), (600, 500))
     finally:
         ex.unbind_ledger(token)
+
+
+def test_the_build_keys_are_pressed_again_when_nothing_is_on_the_cursor(
+    cursor: _Cursor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The game missed a key: the same builder is selected anew, once, and the keys repeated."""
+    ledger = ex.ActionLedger()
+    ledger.builders["6"] = 0.0
+    token = ex.bind_ledger(ledger)
+    keys: list[str] = []
+
+    async def press(step: dict[str, object], _intent: str) -> ex.ActionResult:
+        keys.append(str(step["key"]))
+        return ex.ActionResult(True, "")
+
+    monkeypatch.setattr(ex, "_handle_press", press)
+    monkeypatch.setattr(ex, "_KEYS_AGAIN_PAUSE", 0.0)
+    action = {**_ACTION, "menu": "w", "building_key": "w", "builder": "6"}
+    without = _capture_red_at(cursor, set(), drawn=False)
+    with_it = _capture_red_at(cursor, set())
+
+    async def takes_at_the_second_try(after: float) -> np.ndarray:
+        return await (with_it if len(keys) == 3 else without)(after)
+
+    async def never(after: float) -> np.ndarray:
+        return await without(after)
+
+    try:
+        assert asyncio.run(ex._previewed_placement(action, takes_at_the_second_try)) == (
+            "", _SPOTS[0]
+        )
+        assert keys == ["6", "w", "w"]
+        keys.clear()
+        detail, point = asyncio.run(ex._previewed_placement(action, never))
+        assert (point, "on the cursor" in detail, keys) == (None, True, ["6", "w", "w"])
+    finally:
+        ex.unbind_ledger(token)
+
+
+def test_the_builder_reaches_the_placement(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The action's model drops what it doesn't know, and with it went the second try."""
+    seen: list[object] = []
+
+    async def placement(action: dict[str, object], _capture: object) -> tuple[str, None]:
+        seen.append(action.get("builder"))
+        return ("nowhere", None)
+
+    monkeypatch.setattr(ex, "_previewed_placement", placement)
+    monkeypatch.setattr(ex, "_preview_capture_fn", object())
+    monkeypatch.setattr(ex, "_check_controls", lambda: None)
+    step = {"type": "click", **_ACTION, "builder": "6", "intent": "Place building"}
+    asyncio.run(ex.execute_action(step))
+    assert seen == ["6"]
