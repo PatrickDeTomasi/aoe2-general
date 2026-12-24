@@ -854,7 +854,7 @@ def test_without_the_ring_the_town_grows_on(monkeypatch):
     from gameplay_agent.policy.crowd import walls_order
 
     state = _state(
-        age="Feudal Age", villagers=36, population=45, population_cap=60, food=300, wood=300,
+        age="Feudal Age", villagers=36, population=45, population_cap=60, food=450, wood=300,
         stone=200, buildings_seen=frozenset({"barracks", "archery_range"}),
         villager_jobs={"food": 16, "wood": 14, "gold": 3},
     )
@@ -879,3 +879,18 @@ def test_miners_nobody_needs_go_where_most_are_missing():
     assert _feudal_steps(rich, {})[1] == "reassign_to_wood"
     few = replace(rich, gold=100, villager_jobs={"food": 14, "wood": 12, "gold": 3})
     assert "reassign_to_wood" not in _feudal_steps(few, {})[:3]
+
+
+def test_the_town_grows_until_the_castle_age_is_near():
+    """32 villagers at 15:50 with 56 food, and still 32 at 25:00 (24 December)."""
+    def trains(**change):
+        state = _state(**{**dict(
+            age="Feudal Age", population=43, population_cap=60, food=60, wood=60, gold=200,
+            villagers=33, walls_drawn=1, buildings_seen=frozenset({"barracks"}),
+            villager_jobs={"food": 16, "wood": 13, "gold": 3},
+        ), **change})
+        return "queue_villager" in _feudal_steps(state, {})
+
+    assert trains()
+    assert not trains(food=450)
+    assert not trains(villagers=42)
