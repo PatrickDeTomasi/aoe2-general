@@ -24,6 +24,7 @@ from core import DetectedEntity
 
 from ._ultralytics_results import yolo_boxes_to_lists
 from .berries import has_berries
+from .cows import BOAR_LIKE, is_cow
 from .mock import mock_detect
 from .model_metadata import parse_ultralytics_names
 from .onnx_layout import UnknownOnnxLayoutError, decode_example
@@ -49,6 +50,8 @@ _GPU_RETRIES = 3
 # the agent to send a villager (0.45).
 _SMALL_ANIMALS = frozenset({"sheep", "goose", "goat", "turkey", "boar", "deer", "wolf"})
 _SHEEP_BY_COLOUR = 0.7
+# An animal too light for a boar.
+_COW_BY_COLOUR = 0.7
 # A bush whose berries show, and how sure the model must be of one that shows none.
 _BERRIES_BY_COLOUR = 0.7
 _BUSH_WITHOUT_BERRIES = 0.25
@@ -727,6 +730,7 @@ class EntityDetector:
             )
 
         entities = self._with_berries_told(entities, image)
+        entities = self._with_cows_told(entities, image)
         self.snowy = is_snowy(box.chw)
         if self.snowy:
             entities = self._with_sheep_on_snow(entities, image)
@@ -757,6 +761,25 @@ class EntityDetector:
             elif entity.class_name == "tree" or entity.confidence >= _BUSH_WITHOUT_BERRIES:
                 kept.append(entity)
         return kept
+
+    def _with_cows_told(
+        self, entities: list[DetectedEntity], image: Image.Image
+    ) -> list[DetectedEntity]:
+        """The entities, with each light "boar" named a cow."""
+        if not any(e.class_name in BOAR_LIKE for e in entities):
+            return entities
+        rgb = np.asarray(image.convert("RGB"))
+        return [
+            replace(
+                e,
+                id=self._generate_id("cow"),
+                class_name="cow",
+                confidence=max(e.confidence, _COW_BY_COLOUR),
+            )
+            if e.class_name in BOAR_LIKE and is_cow(rgb, e.bbox)
+            else e
+            for e in entities
+        ]
 
     def _with_sheep_on_snow(
         self, entities: list[DetectedEntity], image: Image.Image

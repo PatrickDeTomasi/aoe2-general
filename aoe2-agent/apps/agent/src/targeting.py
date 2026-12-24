@@ -43,9 +43,9 @@ _MIN_GATHER_CONFIDENCE = 0.45
 # berry patch in plain view read 0.37 and was never picked (22 December). Sheep at the
 # Town Center read 0.47 one second and less the next: the villager went to wood.
 _LOW_RISK_CONFIDENCE: Mapping[str, float] = MappingProxyType(
-    {"berry_bush": 0.3, "goose": 0.35, "sheep": 0.3}
+    {"berry_bush": 0.3, "goose": 0.35, "sheep": 0.3, "cow": 0.3}
 )
-_CROWDED_FOOD = frozenset({"sheep", "turkey", "goose", "berry_bush"})
+_CROWDED_FOOD = frozenset({"sheep", "cow", "turkey", "goose", "berry_bush"})
 # Points tried across a box when its aim point is covered, per side, within the
 # inner half of the box: a box's corners are often bare ground.
 _SAMPLES_PER_SIDE = 5
