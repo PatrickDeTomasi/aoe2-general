@@ -335,7 +335,7 @@ def test_gold_in_the_bank_calls_for_the_archery_range_before_farms():
     assert _guard_step(**town, wood=180) == "build_archery_range"
     ranged = {**town, "buildings_seen": town["buildings_seen"] | {"archery_range"}}
     assert _guard_step(**ranged, wood=60) == "train_archer"
-    assert _guard_step(**{**ranged, "gold": 200}, wood=60) == "train_skirmisher"
+    assert _guard_step(**{**ranged, "gold": 200, "food": 200}, wood=60) == "train_skirmisher"
 
 
 def test_the_castle_age_comes_before_soldiers():
