@@ -349,7 +349,9 @@ def test_a_bell_nobody_heard_is_rung_again(ledger):
     ledger.bell_rung_at, ledger.bell_working = now - 3, 28
     ledger.worker_counts = {"food": 12, "wood": 13, "gold": 3}
     assert not executor._bell_wanted(ledger, now)  # They need a moment.
-    ledger.bell_rung_at = now - 6
+    ledger.bell_rung_at = now - 6  # Cutters far out are still on their way.
+    assert not executor._bell_wanted(ledger, now)
+    ledger.bell_rung_at = now - 10
     assert executor._bell_wanted(ledger, now)
     ledger.worker_counts = {"food": 3, "wood": 12, "gold": 3}
     assert not executor._bell_wanted(ledger, now)

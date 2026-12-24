@@ -397,3 +397,20 @@ def test_after_a_raid_the_whole_ring_is_gone_over_again(monkeypatch):
     monkeypatch.setattr(type(ledger.base_watch), "active", lambda *_: True)
     asked, drawn = _mending(monkeypatch, lambda _leg: frozenset())
     assert asked == [] and drawn == [] and not ledger.walls_finished_round
+
+
+def test_few_cutters_are_not_all_swept_into_the_crew(monkeypatch, fake_pyautogui):  # noqa: F811
+    """The box widened around three cutters took all ten, and wood ran out (24 December)."""
+    monkeypatch.setattr(ex, "get_game_window_rect", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(ex, "_detected_entities", [])
+    widths = []
+
+    async def drag(start, end):
+        widths.append(end[0] - start[0])
+
+    monkeypatch.setattr(ex, "_drag_mouse", drag)
+    cutters = [(900, 400), (930, 420), (960, 400)]
+    for on_wood in (10, 14):
+        ex.current_ledger().worker_counts = {"wood": on_wood}
+        _run(ex._box_builders(cutters, "wood", 6))
+    assert widths[0] == 120 < widths[1]

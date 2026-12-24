@@ -1336,7 +1336,9 @@ _BELL_LONGEST_SECONDS = 30.0
 # A ring that still leaves nearly everyone at work after this long only switched off a bell
 # that was still on. Every second ring did, and the raid killed them on the farms: 30
 # villagers, 23 a minute later (23 December).
-_BELL_HEARD_WITHIN = 5.0
+# Cutters far out take 6 to 8 s to go in: after 5 s 16 of 17 still counted as at work, and
+# the second ring sent them back among 14 archers (match YY). At 9 s it was 60% at most.
+_BELL_HEARD_WITHIN = 9.0
 # With so many soldiers at the Town Center the villagers work on until some of them die.
 _SOLDIERS_TO_WORK_BEHIND = 6
 # With _FEW_SOLDIERS or more they work on even then: eight archers had 37 villagers called off
@@ -6229,7 +6231,7 @@ _FARMS_BEFORE_NEXT_CAMP = 8
 # 31 cutters at two camps brought 0.15 wood a second each, nine 0.31 (23 December).
 _CUTTERS_PER_CAMP = 12
 # Villagers who build the ring: a tile of stone takes one of them about ten game seconds.
-_WALL_BUILDERS = 8  # Five took seven minutes, and the raid was there before them.
+_WALL_BUILDERS = 6  # Eight and more left too few cutters to pay for soldiers (24 December).
 _LEAST_WALL_BUILDERS = 2
 _FOOD_FOR_FARMERS_TO_BUILD = 300
 _WIDEN_BY, _WIDEN_STEPS = 180, 6
@@ -6482,7 +6484,9 @@ async def _box_builders(
     )
     around = _crew_box(group)
     left, top, right, bottom = around.x0, around.y0, around.x1, around.y1
-    if len(group) < count and kind == "wood":
+    cutters = current_ledger().worker_counts.get("wood")
+    if len(group) < count and kind == "wood" and (cutters is None or cutters >= 2 * count):
+        # With fewer cutters the wider box took all ten, and wood ran out (match YY).
         # On the open fields it took eighteen for eight, and nobody farmed for a game
         # minute (match TT). Trees hide cutters from the detector but not from a box: of 15 three were seen,
         # and three can't close a ring in time (23 December).
