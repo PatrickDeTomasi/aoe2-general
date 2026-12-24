@@ -10,7 +10,7 @@ from gameplay_agent import executor, game_clock
 from gameplay_agent.policy.catalog import BY_ID
 from PIL import Image
 
-_FRAME = Path(__file__).parent / "fixtures" / "hud_1080" / "imperial.jpg"
+_FRAME = Path(__file__).parent / "fixtures" / "hud_1080" / "imperial.png"
 
 
 @pytest.mark.parametrize(

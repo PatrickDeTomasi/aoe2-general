@@ -22,7 +22,7 @@ from PIL import Image
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-_FRAME = Path(__file__).parent / "fixtures" / "hud_1080" / "imperial.jpg"
+_FRAME = Path(__file__).parent / "fixtures" / "hud_1080" / "imperial.png"
 _VISION = Path(__file__).parents[1] / "apps/agent/src/vision_fixtures"
 # Not the 1031 gold: a "3" that small, resized from a JPEG, can pass for a "1".
 _BAR = {"wood": 5424, "food": 6249, "stone": 2294, "population": "120/120"}

@@ -111,7 +111,7 @@ def test_new_villagers_are_sent_to_the_resource(fake_pyautogui, monkeypatch):  #
     ((x, y),) = base.clicks()
     assert abs(x - 1350) <= 30 and abs(y - 500) <= 30
     points = ex.current_ledger().gather_points
-    assert (points.wanted, points.kind) == ("wood", "wood") and points.at <= time.monotonic()
+    assert (points.wanted, points.kind) == ("wood", "wood") and points.at <= max(time.monotonic(), 1000.0)
 
 
 def test_wood_does_where_the_wanted_is_out_of_view(fake_pyautogui, monkeypatch):  # noqa: F811

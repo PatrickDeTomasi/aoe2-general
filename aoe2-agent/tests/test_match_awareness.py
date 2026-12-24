@@ -43,7 +43,7 @@ from gameplay_agent.policy.state import PolicyState
 from gameplay_agent.roster import Player
 from PIL import Image
 
-FRAME = Path(__file__).parent / "fixtures" / "hud_1080" / "imperial.jpg"
+FRAME = Path(__file__).parent / "fixtures" / "hud_1080" / "imperial.png"
 
 
 @pytest.fixture(autouse=True)
