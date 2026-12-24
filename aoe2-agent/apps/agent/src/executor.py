@@ -50,6 +50,7 @@ from .ground_search import Ground, free_spots, spread
 from .ground_watch import GroundWatch
 from .help_panel import NO_PANEL, ButtonHelp, Unread, button_point, read_help_panel
 from .home_food import HomeFood, less_forest
+from .home_view import HomeView
 from .hud_layout import REFERENCE_WIDTH, HudLayout, Rect, hud_layout_for
 from .kept_selection import KeptPanel
 from .minimap import (
@@ -123,7 +124,7 @@ from .policy.reading import (
 from .policy.rebuild import REBUILD_ARMY
 from .policy.state import PolicyState
 from .policy.strike import STRIKE
-from .portraits import portraits_shown
+from .portraits import portrait_at, portraits_shown
 from .resource_ocr import names_something
 from .select_all import SELECT_ALL_MODIFIERS, SelectAll, view_moved
 from .spend_evidence import ResourceReading, ResourceTrace
@@ -303,6 +304,9 @@ def set_detected_entities(entities: Sequence[object]) -> None:
     if _newest_capture(normalized) != _newest_capture(_detected_entities):
         _earlier_entities = _detected_entities
     _detected_entities = normalized
+    current_ledger().home_view.look(
+        normalized, current_ledger().camera_revision, _window_size(), _now()
+    )
     # Every detection frame (turn scans and mid-turn rescans alike) feeds the
     # build-prerequisite evidence — thresholded, so a one-frame phantom can't
     # poison the gates (run 7: a misdetected mill unlocked impossible farms
@@ -458,6 +462,7 @@ CASTLE_PREREQ_COUNT = 2
 _RESEARCH_SETTLE_SECONDS = 30.0
 _ASSIGNMENT_SETTLE_SECONDS = 12.0
 _ASSIGNMENT_RETRY_DELAY = 20.0
+_NO_FOOD_SECONDS = 60.0
 _ASSIGNMENT_REFRESH_RETRY_DELAY = 5.0
 _BUILD_REFRESH_RETRY_DELAY = 5.0
 _FOOD_STALL_SECONDS = 30.0
@@ -694,6 +699,10 @@ class ActionLedger:
     select_all: SelectAll = field(default_factory=SelectAll)
     # The building still selected.
     kept_panel: KeptPanel | None = None
+    # When each kind of building last showed its panel.
+    panel_proven_at: dict[str, float] = field(default_factory=dict)
+    home_view: HomeView = field(default_factory=HomeView)
+    farm_hands: int = 0  # Villagers on the way to farms with the order of now.
     gather_points: GatherPoints = field(default_factory=GatherPoints)
     # Minimap points of mines and forests just used or found unfit, and until when.
     place_until: dict[tuple[int, int], float] = field(default_factory=dict)
@@ -707,6 +716,8 @@ class ActionLedger:
     farm_watch: FarmWatch = field(default_factory=FarmWatch)
     # The farms paid for, relative to the Town Center.
     farm_offsets: list[tuple[int, int]] = field(default_factory=list)
+    # Where the paid mills stand, from the Town Center: their fields are kept free.
+    mill_offsets: list[tuple[int, int]] = field(default_factory=list)
     walls_drawn: int = 0
     wall_legs: set[tuple[tuple[int, int], tuple[int, int]]] = field(default_factory=set)
     gates: set[tuple[float, float]] = field(default_factory=set)  # Sides that have one.
@@ -1246,7 +1257,8 @@ _GOTO_KEYS["market"] = ("m", ("ctrl",))
 # Looked for this long after it could stand, in shares of its building time; and given up,
 # to be built anew, after that long. A crew of five needs under half the time of one.
 _OVERDUE_FROM, _OVERDUE_UNTIL = 0.8, 4.0
-_CHECK_AGAIN_SECONDS = 6.0
+_CHECK_AGAIN_SECONDS = 9.0
+_HOUSE_OVERDUE_FROM = 1.2
 
 
 # The number of villagers is unreadable for up to 6 s now and then.
@@ -1266,6 +1278,10 @@ def _villagers_or_last(ledger: ActionLedger, now: float) -> int | None:
 def _overdue_building(ledger: ActionLedger, now: float) -> str | None:
     """A building that a key opens and that should stand by now: one paid for, or one placed
     whose payment income has hidden."""
+    if ledger.population_known and _unfinished_houses(ledger, now):
+        population, cap = ledger.population or (0, 0)
+        if cap - population <= _HOUSES_MATTER_FROM:
+            return _HOUSE_CLASS
     ordered = [
         *((name, bought.purchased_at) for name, bought in ledger.building_purchases.items()),
         *((p.building_class, p.noted_at) for p in ledger.pending_placements),
@@ -1283,6 +1299,24 @@ def _overdue_building(ledger: ActionLedger, now: float) -> str | None:
     )
 
 
+# With so little room left, a house nobody finishes stops the town.
+_HOUSES_MATTER_FROM = 4
+_CREW_FOR_A_HOUSE = 2
+
+
+def _unfinished_houses(ledger: ActionLedger, now: float) -> list[_PendingPlacement]:
+    """Paid houses that should stand by now, though the population limit has not risen."""
+    cap = (ledger.population or (0, 0))[1]
+    return [
+        site for site in ledger.sites
+        if site.is_house
+        and site.home_offset is not None
+        and site.noted_at is not None
+        and 0 < cap <= site.cap_before
+        and now - site.noted_at >= _HOUSE_OVERDUE_FROM * _construction_seconds(_HOUSE_CLASS)
+    ]
+
+
 async def _handle_check_building(_action_dict: dict[str, object], intent: str) -> ActionResult:
     """Open the panel of a building that should stand: its name there proves it."""
     ledger = current_ledger()
@@ -1290,6 +1324,12 @@ async def _handle_check_building(_action_dict: dict[str, object], intent: str) -
     if name is None:
         return ActionResult(False, "no building is overdue")
     ledger.defer_action(CHECK_BUILDING, _CHECK_AGAIN_SECONDS, "just looked")
+    if name == _HOUSE_CLASS:
+        # No key opens a house: the population limit tells whether it stands. Two paid ones
+        # had lost their builder, and the town stood at 55/55 for minutes (25 December).
+        ledger.defer_action(CHECK_BUILDING, _CREW_AGAIN_SECONDS, "a crew is on its way")
+        sent = await _crew_to_site(name)
+        return ActionResult(sent > 0, f"{sent} sent to finish a house")
     bought = ledger.building_purchases.get(name)
     placed = next((p for p in ledger.pending_placements if p.building_class == name), None)
     since = bought.purchased_at if bought else (placed.noted_at if placed else None)
@@ -1907,6 +1947,8 @@ def _settle_pending_placements(
                 current_ledger().foundations.append(pending)
                 if pending.building_class != "farm":
                     current_ledger().sites.append(pending)
+                    if pending.building_class == "mill" and pending.home_offset is not None:
+                        current_ledger().mill_offsets.append(pending.home_offset)
                 elif pending.home_offset is not None:
                     current_ledger().farm_offsets.append(pending.home_offset)
                 if spec.unique or pending.is_house:
@@ -2992,8 +3034,13 @@ def _rejection_reason(building_key: str, menu: str) -> str | None:
             f"{cls} skipped: no {classes} visible to build against — a drop-off camp "
             "away from its resource carries nothing; wait for the view to show one"
         )
-    spec = BUILDINGS[(menu, building_key)]
-    if not eligible(spec, ledger_policy_state()):
+    spec, state = BUILDINGS[(menu, building_key)], ledger_policy_state()
+    if current_ledger().selected_unit == "villager" or current_ledger().group_selected:
+        # The builder is selected already. The remembered view of the Town Center shows no
+        # villager, as they walk: with nobody idle each house was refused at the last click,
+        # and the town stood at 20/20 for five minutes (25 December).
+        state = replace(state, visible_classes=state.visible_classes | {"villager"})
+    if not eligible(spec, state):
         return f"{cls} no longer eligible against the latest observation and reservations"
     return None
 
@@ -4379,7 +4426,7 @@ def _watch_ground() -> None:
     )
     # Boxes seen for a moment and refused spots hid fields that were free: in two matches
     # a second mill was paid in the Dark Age, before the third farm.
-    farms = ledger.building_counts.get("farm", 0)
+    farms = max(ledger.building_counts.get("farm", 0), ledger.farm_watch.standing)
     full = fields <= _FIELDS_LEFT and farms >= _FARMS_AT_FIRST
     used_up = {"mill"} if full else set()
     camps = ledger.building_counts.get("lumber_camp", 0)
@@ -4440,6 +4487,7 @@ def _site() -> base_plan.Site | None:
             buildings.append((name, _edge_of(name), box))
         else:
             resources.append((name, box))
+    buildings += _hidden_mills(home, grid.tile_width, buildings)
     known, trees = current_ledger().home_food, CLASSES_BY_KIND["wood"]
     remembered: list[tuple[str, Box]] = []
     if not any(name == "berry_bush" for name, _box in resources):
@@ -4463,6 +4511,22 @@ def _site() -> base_plan.Site | None:
     return base_plan.Site(
         grid, buildings, resources, _enemy_direction(), villagers=villagers
     )
+
+
+def _hidden_mills(
+    home: Box, tile: float, buildings: Sequence[tuple[str, int, Box]]
+) -> list[tuple[str, int, Box]]:
+    """The mills that stand but aren't seen. Behind a market one was not, its fields were built
+    over, and six farms fed 37 villagers at 25:00 (25 December)."""
+    seen = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for name, _edge, b in buildings if name == "mill"]
+    x, y = (home[0] + home[2]) / 2, (home[1] + home[3]) / 2
+    edge = _edge_of("mill")
+    half = edge * tile / 2
+    return [
+        ("mill", edge, (x + dx - half, y + dy - half / 2, x + dx + half, y + dy + half / 2))
+        for dx, dy in current_ledger().mill_offsets
+        if all(math.dist((x + dx, y + dy), spot) > 1.5 * tile for spot in seen)
+    ]
 
 
 def _enemy_direction() -> tuple[float, float] | None:
@@ -4791,7 +4855,7 @@ async def _handle_press(action_dict: dict[str, object], intent: str) -> ActionRe
         log.error("forbidden_key_refused", key=key, modifiers=modifiers, intent=intent)
         return ActionResult(False, f"{key} is never pressed: it deletes what is selected")
     if modifiers and key.isdigit() and not (
-        action_dict.get("own_group") is True and key in {*ARMY_GROUPS, *BUILDER_GROUPS, _WALL_GROUP}
+        action_dict.get("own_group") is True and key in {*ARMY_GROUPS, *BUILDER_GROUPS, _WALL_GROUP, _HANDS_GROUP}
     ):
         # Ctrl writes a control group and Shift adds to one. The player's armies are on 1
         # and 2, and only `_add_to_army_group` knows what it may write to the others.
@@ -4808,6 +4872,8 @@ async def _handle_press(action_dict: dict[str, object], intent: str) -> ActionRe
     if key.lower() in CAMERA_KEYS and not modifiers:
         current_ledger().note_view_key()
         current_ledger().spatial_valid = False
+        if key.lower() == "h" and not _several_town_centers():
+            current_ledger().home_view.camera = current_ledger().camera_revision
     elif action_dict.get("keeps_view") is True:
         current_ledger().note_menu_key()
     elif key.lower() in CAMERA_KEYS or action_dict.get("rescan"):
@@ -4913,6 +4979,170 @@ async def _centre_home() -> None:
         log.info("home_not_centred", x=int(x), y=int(y))
 
 
+def _several_town_centers() -> bool:
+    ledger = current_ledger()
+    return (
+        ledger.building_counts.get("town_center", 1) > 1
+        or ledger.select_all.stands_several("town_center", _now())
+    )
+
+
+def _recall_home() -> bool:
+    """Take the remembered view of the Town Center for the one of now, if the camera is
+    there and nothing else moved it."""
+    global _detected_entities
+    ledger = current_ledger()
+    recalled = ledger.home_view.recalled(ledger.camera_revision, _now())
+    if not recalled:
+        return False
+    home = next(e for e in recalled if e.get("class") == "town_center")
+    x, y = home["center"]
+    tile = (home["bbox"][2] - home["bbox"][0]) / _TOWN_CENTER_TILES
+    ordered = [
+        p for p in (*ledger.pending_placements, *ledger.foundations, *ledger.sites)
+        if p.home_offset is not None
+    ]
+    # What was ordered since the look stands there too.
+    for number, placement in enumerate(p for p in ordered if p.building_class != "farm"):
+        dx, dy = placement.home_offset
+        half = _edge_of(placement.building_class) * tile / 2
+        recalled.append({
+            **home, "id": f"ordered_{number}", "class": placement.building_class,
+            "raw_class_name": placement.building_class, "center": (x + dx, y + dy),
+            "bbox": [x + dx - half, y + dy - half / 2, x + dx + half, y + dy + half / 2],
+        })
+    farms = [p.home_offset for p in ordered if p.building_class == "farm"]
+    recalled = [e for e in recalled if not str(e.get("id", "")).startswith("known_farm_")]
+    _detected_entities = with_known_farms(
+        recalled, list(dict.fromkeys([*ledger.farm_offsets, *farms])), _window_size()
+    )
+    ledger.spatial_valid = True
+    return True
+
+
+def _add_known_home() -> bool:
+    """Put the Town Center where the "Go to" key shows it, when units in front of it hid it
+    from the detector: eight of nineteen orders for walls failed for that."""
+    ledger = current_ledger()
+    recalled = ledger.home_view.recalled(ledger.camera_revision, _now())
+    home = next((e for e in recalled if e.get("class") == "town_center"), None)
+    if home is None:
+        return False
+    _detected_entities[:] = [
+        *(e for e in _detected_entities if e.get("class") != "town_center"), home
+    ]
+    return True
+
+
+async def _show_home(intent: str, *, remembered: bool) -> bool:
+    """The view of the Town Center: the `remembered` one if that will do, else a look."""
+    ledger = current_ledger()
+    if remembered and _platform != "macos" and not _several_town_centers() and ledger.home_view.serves(_now()):
+        shown = await _handle_press(
+            {"key": "h", "selection_only": True}, f"Show the TC ({intent})"
+        )
+        if shown.success and _recall_home():
+            return True
+    shown = await execute_action(
+        {"type": "press", "key": "h", "rescan": True, "intent": f"Show the TC ({intent})"}
+    )
+    return shown.success
+
+
+# Placed around the Town Center by the plan, by one villager.
+_QUICK_BUILDINGS = frozenset({"house", "farm", "tower"})
+
+
+async def _hands_at_home(building: str, intent: str) -> tuple[bool, str | None]:
+    """Select who builds, in the remembered view of the Town Center: whether somebody is
+    selected there, and the control group if it is a builder's.
+
+    No look with the detector is needed but one at the lumber camp for new farmers.
+    """
+    ledger = current_ledger()
+    ledger.farm_hands = 0
+    if (
+        building not in _QUICK_BUILDINGS
+        or _platform == "macos"
+        or _preview_capture_fn is None
+        or _several_town_centers()
+        or not ledger.home_view.serves(_now())
+        or ledger.bell_rung_at is not None
+    ):
+        return False, None
+    group: str | None = None
+    if building != "farm" and (group := _free_builder()):
+        keys: dict[str, object] = {"key": group}
+    elif ledger.idle_count and _now() >= ledger.idle_may_be_shut_in_until:
+        keys = {"key": ".", "modifiers": ["shift"]}
+        ledger.farm_hands = ledger.idle_count
+    elif building == "farm" and (hands := await _hands_from_the_wood(intent)):
+        keys = {"key": _HANDS_GROUP, "own_group": True}
+        ledger.farm_hands = hands
+    else:
+        return False, None
+    shown = await _handle_press({"key": "h"}, f"Show the TC ({intent})")
+    if not shown.success:
+        return False, None
+    await _settle(config.action_delay)
+    selected = await _handle_press(
+        {**keys, "keeps_view": True, "rescan": True, "selection_only": True},
+        f"Select who builds ({intent})",
+    )
+    if not selected.success or not _somebody_selected():
+        await _settle(_PANEL_SECOND_LOOK_SECONDS)
+        if not await _selection_refresh() or not _somebody_selected():
+            log.info("no_hands_at_home", building=building, group=group, shown=ledger.selected_unit)
+            if group is not None:
+                ledger.builders.pop(group, None)
+            ledger.farm_hands = 0
+            return False, None
+    if not _recall_home():
+        return False, None
+    if building != "farm" and group is None and ledger.farm_hands == 1:
+        group = await _keep_as_builder(intent)
+    log.info("hands_at_home", building=building, group=group, hands=ledger.farm_hands)
+    return True, group
+
+
+def _somebody_selected() -> bool:
+    """Whether the panel shows a villager, or several units, which have no name there."""
+    ledger = current_ledger()
+    if ledger.selected_at_revision != ledger.input_revision:
+        return False
+    if not names_something(ledger.selected_unit):
+        ledger.selected_unit = None
+    alone = ledger.farm_hands <= 1
+    return ledger.selected_unit == "villager" or (ledger.selected_unit is None and not alone)
+
+
+async def _hands_from_the_wood(intent: str) -> int:
+    """Box a few woodcutters at their camp for farms and put them on a group; how many."""
+    ledger, camp = current_ledger(), _camp_view("wood")
+    price = _cost_of(BUILDINGS[(ECON_MENU, _FARM_KEY)])[0][1]
+    affordable = _to_int((ledger.resources or {}).get("wood", 0)) // price
+    wanted = min(affordable, _MOST_HANDS, ledger.worker_counts.get("wood", 0) // 3)
+    if camp is None or wanted < 1:
+        return 0
+    shown = await _handle_press(
+        {"key": camp.goto_key, "modifiers": list(camp.goto_modifiers), "rescan": True},
+        f"Show the lumber camp ({intent})",
+    )
+    spots = _seen_working("wood") if shown.success else []
+    if not spots:
+        log.info("no_hands_seen", wanted=wanted)
+        return 0
+    hands = min(await _box_builders(spots, "wood", wanted, for_walls=False), wanted)
+    if hands < 1:
+        return 0
+    kept = await _handle_press(
+        {"key": _HANDS_GROUP, "modifiers": ["ctrl"], "own_group": True, "opens_menu": True},
+        f"Keep the new farmers ({intent})",
+    )
+    ledger.group_selected = False
+    return hands if kept.success else 0
+
+
 async def _handle_build(
     action_dict: dict[str, object], intent: str, *, accepted: bool = False
 ) -> ActionResult:
@@ -4932,15 +5162,19 @@ async def _handle_build(
     rejection = None if accepted else build_rejection(key, intent, menu=menu)
     if rejection is not None:
         return ActionResult(False, rejection)
-    if building_name == "farm" and _site() is None and _preview_capture_fn is not None:
+    ready, builder = (
+        await _hands_at_home(building_name or "", intent) if not accepted else (False, None)
+    )
+    if not ready and building_name == "farm" and _site() is None and _preview_capture_fn is not None:
         await execute_action(
             {"type": "press", "key": "h", "rescan": True, "intent": f"Show the TC ({intent})"}
         )
         log.info("showed_home_for_the_farm", found=_site() is not None)
     steps = build_steps(key, intent, menu=menu)
     selection_index = 1 if steps[0]["type"] == "detect" else 0
-    builder: str | None = None
-    if selection_index and building_name != "farm" and (builder := _free_builder()):
+    if ready:
+        steps, selection_index = build_menu_steps(key, intent, menu=menu), -1
+    elif selection_index and building_name != "farm" and (builder := _free_builder()):
         select: dict[str, object] = {
             "type": "press", "key": builder, "rescan": True, "selection_only": True,
             "opens_menu": True, "intent": f"Select builder {builder} ({intent})",
@@ -5028,7 +5262,12 @@ async def _handle_build(
         current_ledger().builders[builder] = until
     placed = current_ledger().pending_placements
     if building_name in _BUILT_BY_A_CREW and placed and placed[-1].building_class == building_name:
-        await _send_crew(building_name, placed[-1].point)
+        # The key that closed the build menu went back to the Town Center. The crew was sent to
+        # where the barracks had been in the view before, and nobody built it (25 December).
+        if placed[-1].home_offset is None:
+            await _send_crew(building_name, placed[-1].point)
+        else:
+            await _crew_to_site(building_name)
     return ActionResult(True, f"placement input issued ({intent}); awaiting evidence")
 
 
@@ -5055,9 +5294,9 @@ async def _send_crew(building: str, point: tuple[int, int]) -> int:
         if len(spots) < _LEAST_WALL_BUILDERS:
             continue
         near = sorted(spots, key=lambda spot: math.dist(spot, point))[: 2 * _CREW]
-        crew = await _box_builders(near, kind, _CREW, for_walls=False)
-        _check_controls()
-        await _mouse_click(*_translate(*point), "right")
+        wanted = _CREW_FOR_A_HOUSE if building == _HOUSE_CLASS else _CREW
+        crew = await _box_builders(near, kind, wanted, for_walls=False)
+        await _order_to_site(building, point)
         ledger.crew_sent[building] = _now()
         log.info("crew_sent", building=building, crew=crew, kind=kind, point=point)
         await _handle_press({"key": "h", "opens_menu": True}, "Select TC after the crew")
@@ -5084,20 +5323,69 @@ async def _crew_to_site(building: str) -> int:
         return 0
     if _now() - ledger.crew_sent.get(building, -_CREW_AGAIN_SECONDS) < _CREW_AGAIN_SECONDS:
         return 0
+    await _show_home(f"finish the {building}", remembered=True)
     home = _resolve_target_class("town_center")
-    if home is None:
-        await execute_action(
-            {"type": "press", "key": "h", "rescan": True, "intent": f"Show the TC (finish the {building})"}
-        )
-        home = _resolve_target_class("town_center")
     if home is None:
         log.info("no_crew_to_site", building=building, site=True, home=False)
         return 0
     point = (home[0] + site.home_offset[0], home[1] + site.home_offset[1])
-    if not _layout().on_map(point):
-        log.info("no_crew_to_site", building=building, site=True, home=True, point=point)
+    # 17 looks in a row sent nobody: the site lay under the army window (25 December).
+    under_window = not _layout().on_map(point) and hud_layout.covered()
+    try:
+        if under_window:
+            await _window_aside()
+        if not _layout().on_map(point):
+            log.info("no_crew_to_site", building=building, site=True, home=True, point=point)
+            return 0
+        return (
+            await _send_idle(building, point)
+            or await _send_crew(building, point)
+            or await _send_builder(building, point)
+        )
+    finally:
+        if under_window:
+            hud_layout.ask_aside(False)
+
+
+async def _order_to_site(building: str, point: tuple[int, int]) -> None:
+    """Order the selected to the foundation at `point`, and then to every other bare house.
+
+    Only the last house was ever finished: four foundations stood around a town at 70/70
+    with ten idle villagers (25 December).
+    """
+    ledger, home = current_ledger(), _resolve_target_class("town_center")
+    _check_controls()
+    await _mouse_click(*_translate(*point), "right")
+    if home is None:
+        return
+    for site in _unfinished_houses(ledger, _now()):
+        if site.home_offset is None:
+            continue
+        other = (home[0] + site.home_offset[0], home[1] + site.home_offset[1])
+        if (building == _HOUSE_CLASS and other == point) or not _layout().on_map(other):
+            continue
+        with _shift_held():
+            _check_controls()
+            await _mouse_click(*_translate(*other), "right")
+
+
+async def _send_idle(building: str, point: tuple[int, int]) -> int:
+    """Send the idle villagers, whose work nobody misses; how many went."""
+    ledger = current_ledger()
+    idle = ledger.idle_count or 0
+    if not idle or _platform == "macos":
         return 0
-    return await _send_crew(building, point) or await _send_builder(building, point)
+    if failure := await _select_idle_group(None, f"finish the {building}", remembered=True):
+        log.info("no_idle_to_site", building=building, reason=failure)
+        return 0
+    wanted = _CREW_FOR_A_HOUSE if building == _HOUSE_CLASS else _CREW
+    if idle > wanted:
+        await _trim_selection(wanted)
+    await _order_to_site(building, point)
+    ledger.crew_sent[building] = _now()
+    log.info("idle_sent", building=building, idle=idle, point=point)
+    await _handle_press({"key": "h", "opens_menu": True}, "Select TC after the idle")
+    return min(idle, wanted)
 
 
 async def _send_builder(building: str, point: tuple[int, int]) -> int:
@@ -5111,8 +5399,7 @@ async def _send_builder(building: str, point: tuple[int, int]) -> int:
     )
     if not selected.success:
         return 0
-    _check_controls()
-    await _mouse_click(*_translate(*point), "right")
+    await _order_to_site(building, point)
     ledger.crew_sent[building] = _now()
     ledger.builders[key] = _now() + _construction_seconds(building)
     log.info("builder_sent", building=building, builder=key, point=point)
@@ -5180,7 +5467,7 @@ async def _place_houses(step: dict[str, object], intent: str) -> ActionResult:
     ledger = current_ledger()
     wanted = houses_at_once(ledger_policy_state())
     cap = (ledger.population or (0, 0))[1]
-    first, placed = await _place_in_a_row(step, intent, _HOUSE_CLASS, wanted)
+    first, placed, _paid = await _place_in_a_row(step, intent, _HOUSE_CLASS, wanted)
     if len(placed) and wanted > 1:
         seconds = _HOUSE_WAY_SECONDS + _HOUSE_BUILD_SECONDS * len(placed)
         ledger.houses_coming = (
@@ -5202,7 +5489,7 @@ async def _back_to_sites() -> None:
     ledger, home = current_ledger(), _resolve_target_class("town_center")
     if home is None or _platform == "macos":
         return
-    visited = []
+    visited, unfinished = [], _unfinished_houses(ledger, _now())
     for site in ledger.sites:
         if site.home_offset is None or not _could_be_built(site.building_class, site.noted_at):
             continue
@@ -5216,7 +5503,7 @@ async def _back_to_sites() -> None:
     ledger.sites = [
         site for site in ledger.sites
         # One still unproven is kept: a crew may have to finish it.
-        if (site not in visited or (asked_by_key(site.building_class) and site.building_class in ledger.building_purchases))
+        if (site not in visited or site in unfinished or (asked_by_key(site.building_class) and site.building_class in ledger.building_purchases))
         and _now() - (site.noted_at or 0) < _SITE_KEPT_SECONDS
     ]
     if visited:
@@ -5229,11 +5516,16 @@ async def _place_farm_row(step: dict[str, object], intent: str) -> ActionResult:
     The villager stays on the last one; the others wait for new villagers.
     """
     ledger = current_ledger()
-    wanted = farms_in_a_row(ledger_policy_state())
-    first, placed = await _place_in_a_row(step, intent, "farm", wanted)
-    if len(placed) > 1:
-        # The bank from before the first click pays for all of them.
-        paid_first = ledger.pending_placements[-1]
+    wanted = max(farms_in_a_row(ledger_policy_state()), min(ledger.farm_hands, _MOST_HANDS))
+    price = _cost_of(BUILDINGS[(ECON_MENU, _FARM_KEY)])[0][1]
+    wanted = max(min(wanted, _to_int((ledger.resources or {}).get("wood", 0)) // price), 1)
+    first, placed, paid_first = await _place_in_a_row(step, intent, "farm", wanted)
+    if paid_first is not None and len(placed) > 1:
+        # The bank from before the first click pays for all of them. The first may be
+        # settled by now: then its wood is gone from that bank.
+        waiting = any(p.operation_id == paid_first.operation_id for p in ledger.pending_placements)
+        if not waiting:
+            paid_first = replace(paid_first, amount_before=paid_first.amount_before - price)
         for spot in placed[1:]:
             another = replace(
                 paid_first, operation_id=ledger.new_operation_id(), point=spot,
@@ -5249,19 +5541,21 @@ async def _place_farm_row(step: dict[str, object], intent: str) -> ActionResult:
 
 async def _place_in_a_row(
     step: dict[str, object], intent: str, building: str, wanted: int
-) -> tuple[ActionResult, list[tuple[int, int]]]:
-    """The first building's result, and where up to `wanted` of them were clicked down."""
+) -> tuple[ActionResult, list[tuple[int, int]], _PendingPlacement | None]:
+    """The first building's result, where up to `wanted` were clicked down, and the first's
+    placement as it was noted."""
     ledger, capture = current_ledger(), _preview_capture_fn
     if wanted == 1 or capture is None or _platform == "macos":
-        return await execute_action(step), []
+        return await execute_action(step), [], None
     key, footprint = str(step["building_key"]), _footprint(building)
     first = await execute_action(step)
     if not first.success or not ledger.pending_placements:
-        return first, []
-    placed = [ledger.pending_placements[-1].point]
+        return first, [], None
+    noted = ledger.pending_placements[-1]
+    placed = [noted.point]
     for press in build_menu_steps(key, intent)[:2]:
         if not (await execute_action(press)).success:
-            return first, placed
+            return first, placed, noted
     with _background_pause_fn(), _shift_held():
         spots = [*_planned_spots(ECON_MENU, key), *_free_ground(placed[0], footprint)]
         tries = 0
@@ -5282,7 +5576,7 @@ async def _place_in_a_row(
             ledger.note_economic_input()
             await _mouse_click(*_translate(*spot), "left")
             placed.append(spot)
-    return first, placed
+    return first, placed, noted
 
 
 def _apart(
@@ -5721,14 +6015,52 @@ async def _show_panel(
     if in_place and building and _still_selected(building):
         return None
     ledger.kept_panel = None
+    if in_place and await _select_known(building, goto_key, intent):
+        return None
     failure = await _open_panel(building, goto_key, goto_modifiers, intent, in_place=in_place)
     if failure is None and building == "town_center" and ledger.select_all.several_now:
         _note_several_town_centers()
     if failure is None and building:
+        ledger.panel_proven_at[building] = _now()
         ledger.kept_panel = KeptPanel(
             building, ledger.input_revision, _now(), ledger.select_all.several_now
         )
     return failure
+
+
+# A building that showed its panel so lately is selected by its key without a look.
+_PANEL_TRUSTED_SECONDS = 45.0
+
+
+async def _select_known(building: str, goto_key: str, intent: str) -> bool:
+    """Select a building proven a moment ago by its "Select all" key alone.
+
+    A villager needs two keys and no look, yet each order read the panel for 0.4 s. Under
+    attack the building may be gone, and then Q would go to whatever was selected.
+    """
+    ledger = current_ledger()
+    if (
+        not building
+        or not _select_all_usable()
+        or ledger.select_all.to_compare(building)
+        or not ledger.resources_current()
+        or ledger.base_watch.active(_now())
+        or _now() - ledger.panel_proven_at.get(building, float("-inf")) > _PANEL_TRUSTED_SECONDS
+    ):
+        return False
+    pressed = await _handle_press(
+        {"key": goto_key, "modifiers": list(SELECT_ALL_MODIFIERS), "keeps_view": True},
+        f"Select every {building} ({intent})",
+    )
+    if not pressed.success:
+        return False
+    several = ledger.select_all.stands_several(building, _now())
+    ledger.select_all.several_now = several
+    ledger.kept_panel = KeptPanel(
+        building, ledger.input_revision, ledger.panel_proven_at[building], several
+    )
+    await _settle(config.action_delay)
+    return True
 
 
 async def _open_panel(
@@ -6199,12 +6531,15 @@ def _several_selected() -> bool:
     return ledger.group_selected and ledger.selected_unit is None
 
 
-async def _select_idle_group(view: ActionSpec | None, intent: str) -> str | None:
+async def _select_idle_group(
+    view: ActionSpec | None, intent: str, *, remembered: bool = False
+) -> str | None:
     """Show the camp `view` belongs to, or the Town Center, and select every idle
     villager; why that failed, or None.
 
     The game selects the idle villagers of the whole map without moving the view. The
-    detections are read after both keys, so they hold even if it did.
+    detections are read after both keys, so they hold even if it did. With `remembered` the
+    last view of the Town Center will do.
     """
     ledger = current_ledger()
     ledger.group_selected = False
@@ -6218,7 +6553,30 @@ async def _select_idle_group(view: ActionSpec | None, intent: str) -> str | None
     )
     if not show.success:
         return show.detail
+    if (
+        remembered and view is None and _platform != "macos" and not _several_town_centers()
+        and ledger.home_view.serves(_now())
+    ):
+        await _handle_press(
+            {
+                "key": ".", "modifiers": ["shift"], "keeps_view": True, "rescan": True,
+                "selection_only": True,
+            },
+            f"Select all idle villagers ({intent})",
+        )
+        ledger.farm_hands = ledger.idle_count or 0
+        if _somebody_selected() and _recall_home():
+            ledger.group_selected = True
+            return None
     return await _select_all_idle(intent)
+
+
+async def _group_in_panel() -> bool:
+    """Whether the panel shows the pictures of a group, where one unit's name would stand."""
+    if _preview_capture_fn is None:
+        return False
+    frame = await _preview_capture_fn(time.monotonic())
+    return portraits_shown(frame, _layout().first_portrait) >= 2
 
 
 async def _select_all_idle(intent: str) -> str | None:
@@ -6237,6 +6595,10 @@ async def _select_all_idle(intent: str) -> str | None:
         return selected.detail
     if not names_something(ledger.selected_unit):
         # The pictures of a group where one unit's name stands were read as "m" and "lml".
+        ledger.selected_unit = None
+    if ledger.selected_unit not in (None, "villager") and await _group_in_panel():
+        # Three pictures were read as "mill", and three stood idle for the first 27 s of the
+        # match (25 December).
         ledger.selected_unit = None
     if ledger.selected_unit not in (None, "villager"):
         return f"no idle villagers selected (observed={ledger.selected_unit!r})"
@@ -6319,7 +6681,10 @@ async def _send_idle_group(
         if target is not None:
             break
     if target is None:
-        ledger.defer_action(action, _ASSIGNMENT_RETRY_DELAY, f"no {kind} target in view")
+        # Food doesn't grow back: 12 of 17 such orders in one match found none again.
+        gone = kind == "food" and ledger.current_age != "Dark Age"
+        pause = _NO_FOOD_SECONDS if gone else _ASSIGNMENT_RETRY_DELAY
+        ledger.defer_action(action, pause, f"no {kind} target in view")
         return ActionResult(False, f"no {kind} in reach at the camp or the town center")
     operation, name_before = ledger.new_operation_id(), ledger.selected_name
     result = await _handle_right_click(
@@ -6385,16 +6750,24 @@ _CORNER_VIEW = (0.29, 0.17, 0.25)
 _SIDE_VIEW_DOWN = 0.04
 # Holds the builders while the Town Center is selected to find the view again.
 _WALL_GROUP = "4"
+# Holds those who go from the wood to new farms while the view returns to the Town Center.
+_HANDS_GROUP = "3"
+_MOST_HANDS = 4
+
+
+async def _window_aside() -> None:
+    """Have the army window leave the game's view. Who calls this lets it come back."""
+    hud_layout.ask_aside(True)
+    for _ in range(_ASIDE_LOOKS):
+        if not hud_layout.covered():
+            break
+        await asyncio.sleep(_ASIDE_LOOK_SECONDS)
 
 
 async def _handle_build_walls(_action_dict: dict[str, object], intent: str) -> ActionResult:
     """Draw the ring of walls, with the army window out of the way."""
-    hud_layout.ask_aside(True)
     try:
-        for _ in range(_ASIDE_LOOKS):
-            if not hud_layout.covered():
-                break
-            await asyncio.sleep(_ASIDE_LOOK_SECONDS)
+        await _window_aside()
         return await _draw_ring(intent)
     finally:
         hud_layout.ask_aside(False)
@@ -6410,6 +6783,8 @@ async def _draw_ring(intent: str) -> ActionResult:
         {"type": "press", "key": "h", "rescan": True, "intent": f"Show the TC ({intent})"}
     )
     site = _site() if shown.success else None
+    if site is None and shown.success and _add_known_home():
+        site = _site()
     if site is None:
         return ActionResult(False, "the Town Center isn't in view")
     missing = {
@@ -6674,7 +7049,7 @@ async def _box_builders(
     ledger.note_selection_input()
     await _drag_mouse((int(left), int(top)), (int(right), int(bottom)))
     crew = await _trim_selection(count)
-    if for_walls:
+    if for_walls and crew != 0:
         await _handle_press(
             {"key": _WALL_GROUP, "modifiers": ["ctrl"], "own_group": True, "opens_menu": True},
             "Keep the builders of the walls",
@@ -6685,7 +7060,7 @@ async def _box_builders(
 
 
 _SELECTION_DRAWN_SECONDS = 0.12
-_TRIM_ROUNDS = 3
+_TRIM_ROUNDS = 4
 
 
 async def _trim_selection(most: int) -> int | None:
@@ -6704,11 +7079,20 @@ async def _trim_selection(most: int) -> int | None:
         there = portraits_shown(frame, _layout().first_portrait)
         if there <= most:
             break
-        for _ in range(there - most):
+        # From the last picture to the left. Two quick clicks on the first one were a double
+        # click, which selects everybody in view: of ten boxed for three wall builders 22
+        # were on the panel afterwards, farmers and all (25 December).
+        for index in range(there - 1, most - 1, -1):
             _check_controls()
-            await _drop_first_of_group()
+            await _drop_from_group(index)
         dropped += there - most
-    return there + dropped if there <= most else dropped + most or None
+    else:
+        frame = await _preview_capture_fn(time.monotonic() + _SELECTION_DRAWN_SECONDS)
+        if (left := portraits_shown(frame, _layout().first_portrait)) > 2 * most:
+            log.warning("group_too_large", left=left, wanted=most)
+            return 0  # An order to them would empty the fields.
+        return left + dropped
+    return there + dropped
 
 
 def _widened(box: Rect, others: Sequence[tuple[float, float]]) -> tuple[float, float, float, float]:
@@ -6850,7 +7234,7 @@ async def _handle_fill_farms(_action_dict: dict[str, object], intent: str) -> Ac
         for turn, spot in enumerate(spots):
             _check_controls()
             if turn:
-                await _drop_first_of_group()
+                await _drop_from_group(0)
             ledger.note_economic_input()
             await _mouse_click(*_translate(*spot), "right")
     moved = await _idle_fell(before, len(spots))
@@ -6867,12 +7251,13 @@ async def _handle_fill_farms(_action_dict: dict[str, object], intent: str) -> Ac
     return ActionResult(moved, detail)
 
 
-async def _drop_first_of_group() -> None:
-    """Take the first villager out of the selected group: Ctrl and a click on the picture."""
+async def _drop_from_group(index: int) -> None:
+    """Take a villager out of the selected group: Ctrl and a click on the picture."""
+    spot = portrait_at(_layout().first_portrait, index, _window_size()[1])
     pyautogui.keyDown("ctrl")
     try:
         await asyncio.sleep(_DROP_SECONDS)
-        await _mouse_click(*_translate(*_layout().first_portrait), "left")
+        await _mouse_click(*_translate(*spot), "left")
         await asyncio.sleep(_DROP_SECONDS)
     finally:
         pyautogui.keyUp("ctrl")
@@ -7041,7 +7426,7 @@ async def _handle_build_farms(action_dict: dict[str, object], intent: str) -> Ac
     mill = _camp_view("farm")
     # Around the Town Center first, which also takes food in; then around the mill.
     for view in (None, mill) if mill is not None else (None,):
-        if failure := await _select_idle_group(view, intent):
+        if failure := await _select_idle_group(view, intent, remembered=True):
             ledger.defer_action(GROUP_ORDERS, _GROUP_RETRY_SECONDS, failure)
             return ActionResult(False, failure)
         operation = ledger.new_operation_id()
@@ -7471,11 +7856,9 @@ async def _handle_set_gather_points(action_dict: dict[str, object], intent: str)
     opening = ledger.current_age in _OPENING_AGES
     pause = _OPENING_GATHER_RETRY_SECONDS if opening else _GATHER_POINT_RETRY_SECONDS
     ledger.defer_action(GATHER_POINTS, pause, "just tried")
-    shown = await execute_action(
-        {"type": "press", "key": "h", "rescan": True, "intent": f"Show the TC ({intent})"}
-    )
-    if not shown.success:
-        return shown
+    # Only sheep walk, and only the ground at its foot is asked for then.
+    if not await _show_home(intent, remembered=action_dict.get("at_foot") is True):
+        return ActionResult(False, "the Town Center could not be shown")
     if rejection := await _panel_rejection("town_center"):
         return ActionResult(False, rejection)
     home_view = ledger.camera_revision
@@ -7802,6 +8185,7 @@ _TRADE_KEYS: Mapping[tuple[bool, str], str] = MappingProxyType(
 # Between two visits to the market, and after one that didn't do what was computed.
 _TRADE_PAUSE_SECONDS = 20.0
 _TRADE_FAILED_SECONDS = 120.0
+_TRADE_OPEN_SECONDS = 2.0
 # The bank shows a trade a moment after its key.
 _TRADE_SETTLE_SECONDS = 0.3
 # Gold that workers may bring in, or a misjudged step cost, between two looks.
@@ -7823,6 +8207,8 @@ async def _handle_trade(action_dict: dict[str, object], intent: str) -> ActionRe
     if failure := await _show_panel("market", "m", ("ctrl",), intent):
         return ActionResult(False, failure)
     if ledger.reservations():
+        # Nothing went wrong with the trade: two minutes without one starved the town.
+        ledger.defer_action(TRADE, _TRADE_OPEN_SECONDS, "a purchase is still open")
         return ActionResult(False, "a purchase is still open, so the bank would not tell the price")
     before = dict(ledger.resources or {})
     first = await _press_trades(key, 1, before, kind, intent)

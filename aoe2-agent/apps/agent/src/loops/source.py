@@ -27,7 +27,7 @@ from ..camera_motion import (
 from ..config import config
 from ..detection_phase import DetectionBusyError, detect_frame, summarize_frame, takes_pixels
 from ..detector_scale import DetectorScale, frame_image, restore, shrunk_jpeg
-from ..entity_snapshot import snapshot_entities
+from ..entity_snapshot import forests_named, snapshot_entities
 from ..entity_utils import build_entity_summary
 from ..executor import execute_actions
 from ..minimap import far_dots, read_minimap
@@ -437,6 +437,13 @@ class GameSource:
             self._camera_resets += motion.kind == "reset"
             self._camera_pans += motion.kind == "pan"
             if motion.kind != "stable" and self._last_spatial_at >= 0 and ledger is not None:
+                # This reset is only the first look after a key that moved the view: when
+                # that key led home, this is the view of home.
+                if (
+                    self._last_camera_command_revision != capture.camera_command_revision
+                    and ledger.home_view.camera == ledger.camera_revision
+                ):
+                    ledger.home_view.camera += 1
                 ledger.camera_revision += 1
                 ledger.spatial_valid = False
             revision = ledger.camera_revision if ledger else capture.camera_revision
@@ -741,7 +748,7 @@ class GameSource:
         if scale != 1.0:
             entities = restore(entities, scale)
         self._scale.observe(entities, (pixels.shape[1], pixels.shape[0]))
-        return entities
+        return forests_named(entities, pixels.shape[0])
 
     def _save_sample(self, screenshot: bytes, tick: int) -> None:
         """Write a sampled published detection using its existing JPEG."""

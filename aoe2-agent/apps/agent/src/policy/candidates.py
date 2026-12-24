@@ -148,7 +148,9 @@ def another_wanted(spec: ActionSpec, state: PolicyState) -> bool:
     if spec.subject in state.used_up:
         # A second lumber camp waits for no wood beside its price: farms took it all.
         price = dict(state.civilization.cost_of(spec)).get("wood", 0)
-        beside = 0 if spec.subject == "lumber_camp" else _WOOD_BESIDE_HOUSES
+        # Nor does a mill: no farm is placed before it stands, and with 34 food in the bank
+        # it waited for 200 wood while seven farmed for 37 (25 December).
+        beside = 0 if spec.subject in ("lumber_camp", "mill") else _WOOD_BESIDE_HOUSES
         return (
             state.building_counts.get(spec.subject, 1) < _MOST_AT_NEW_GROUND
             and state.uncommitted("wood") >= price + beside
@@ -172,21 +174,19 @@ def town_centers(state: PolicyState) -> int:
 
 
 def group_ready(state: PolicyState) -> bool:
-    """Whether the idle villagers are enough for one order to all of them.
-
-    Farms are proven by the wood they cost, so no other wood may be about to leave.
-    """
+    """Whether the idle villagers are enough for one order to all of them."""
     return (
         state.idle_present is not False
         and (state.idle_count or 0) >= GROUP_LEAST
         and GROUP_ORDERS not in state.suppressed_actions
-        and not state.reserved_resources.get("wood", 0)
     )
 
 
 def farm_batch(state: PolicyState) -> int:
     """How many farms to place at once: one feeds one villager, and each costs wood."""
-    if not group_ready(state):
+    # Farms are proven by the wood they cost, so no other wood may be about to leave. That
+    # once held for every order: a house waiting for its proof kept six idle for 20 s.
+    if not group_ready(state) or state.reserved_resources.get("wood", 0):
         return 0
     price = dict(state.civilization.cost_of(BY_ID["build_farm"])).get("wood", 0)
     affordable = state.uncommitted("wood") // price if price else _FARMS_AT_ONCE
@@ -454,6 +454,45 @@ def _age_up_ready(action_id: str, state: PolicyState) -> bool:
 _BEFORE_RESEEDING = frozenset({"farm", "house", "mill", "lumber_camp", "mining_camp"})
 
 
+# So many farms wear out one after another, and each needs its 60 wood at that moment.
+_FARMS_WEAR_OUT = 6
+_ONE_FARM = 60
+
+
+_MILL_AND_FARM = 160
+_LITTLE_FOOD = 200
+
+
+def starving(state: PolicyState) -> bool:
+    """Whether far too few farm and the bank is empty: then wood is for mills and farms."""
+    farmers = state.villager_jobs.get("food")
+    return (
+        state.age != "Dark Age"
+        and farmers is not None
+        and state.food < _LITTLE_FOOD
+        and 3 * farmers < (state.villagers or 0)
+    )
+
+
+def replant_wood(state: PolicyState) -> int:
+    """Wood no soldier, wall or new kind of building takes: with 40 to 90 in the bank each
+    worn farm stayed bare, and 17 farmers became five from 17:00 to 20:00 (25 December)."""
+    farms = max(state.building_counts.get("farm", 0), state.farms_standing)
+    if starving(state):
+        return _MILL_AND_FARM if "mill" in state.used_up else _ONE_FARM
+    return _ONE_FARM if state.age != "Dark Age" and farms >= _FARMS_WEAR_OUT else 0
+
+
+def _takes_replant_wood(spec: ActionSpec, state: PolicyState) -> bool:
+    """Whether soldiers or a building would take the wood of the next worn farm."""
+    if state.under_attack or spec.subject in _BEFORE_RESEEDING or spec.kind not in ("build", "train"):
+        return False
+    if spec.kind == "build" and spec.subject not in state.buildings_seen:
+        return False  # The first of its kind opens units or the next age.
+    price = dict(state.civilization.cost_of(spec)).get("wood", 0)
+    return price > 0 and state.uncommitted("wood") - price < replant_wood(state)
+
+
 def _takes_reseed_wood(spec: ActionSpec, state: PolicyState) -> bool:
     """Whether a building would use the wood that keeps the standing farms going."""
     if spec.kind != "build" or spec.subject in _BEFORE_RESEEDING:
@@ -467,6 +506,23 @@ def _takes_reseed_wood(spec: ActionSpec, state: PolicyState) -> bool:
     price = dict(state.civilization.cost_of(spec)).get("wood", 0)
     farms = "farm" in state.buildings_seen
     return farms and price > 0 and state.uncommitted("wood") - price < RESEED_WOOD
+
+
+_GOLD_TO_TRADE = 300
+
+
+def _before_the_trade(spec: ActionSpec, state: PolicyState) -> bool:
+    """Whether soldiers would keep the market closed: the bank must show the trade alone, and
+    with one order after the other open 590 gold lay beside 73 food (25 December)."""
+    return (
+        spec.kind == "train"
+        and spec.id != "queue_villager"
+        and starving(state)
+        and not state.under_attack
+        and "market" in state.buildings_seen
+        and "trade_at_market" not in state.suppressed_actions
+        and state.gold >= _GOLD_TO_TRADE
+    )
 
 
 def _no_field_left(spec: ActionSpec, state: PolicyState) -> bool:
@@ -505,8 +561,10 @@ def feasible_candidates(state: PolicyState) -> tuple[ActionCandidate, ...]:
         for spec in SPECS
         if eligible(spec, state)
         and not _takes_reseed_wood(spec, state)
+        and not _takes_replant_wood(spec, state)
         and not _takes_camp_wood(spec, state)
         and not _no_field_left(spec, state)
+        and not _before_the_trade(spec, state)
     )
 
 

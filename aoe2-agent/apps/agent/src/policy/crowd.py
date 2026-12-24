@@ -12,7 +12,14 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from .allocation import kinds_now
-from .candidates import ActionCandidate, farms_wanted, find_candidate, too_few_farmers
+from .candidates import (
+    ActionCandidate,
+    farms_wanted,
+    find_candidate,
+    replant_wood,
+    starving,
+    too_few_farmers,
+)
 
 if TYPE_CHECKING:
     from .state import PolicyState
@@ -31,6 +38,9 @@ CrowdKind = Literal["gold", "wood"]
 _GOLD_SHORT = 1500
 # More wood than this is not worth another woodcutter while anything else is to be had.
 _WOOD_ENOUGH = 3000
+
+
+_WOOD_FOR_FARMS = 400
 
 
 def crowd_action(kind: CrowdKind) -> str:
@@ -99,7 +109,7 @@ def walls_order(state: PolicyState) -> ActionCandidate | None:
         or state.bell_rung
         or BUILD_WALLS in state.suppressed_actions
         or state.uncommitted("stone") < (_WALL_STONE if first else _PATCH_STONE)
-        or state.uncommitted("wood") < _WALL_WOOD
+        or state.uncommitted("wood") < _WALL_WOOD + replant_wood(state)
         or (first and _town_center_would_wait(state))
         or (first and state.age == "Feudal Age" and (state.military or 0) < _GUARD_BEFORE_WALLS)
         # Twelve built walls while nine fields lay empty and the food ran out (24 December).
@@ -160,6 +170,10 @@ def idle_to(kind: CrowdKind, state: PolicyState) -> ActionCandidate | None:
 def _wanted(state: PolicyState) -> tuple[CrowdKind, ...]:
     """What the bank lacks, first the most wanted. Any work is better than none."""
     gold_first = state.gold < _GOLD_SHORT or state.wood > _WOOD_ENOUGH
+    if starving(state) and state.wood < _WOOD_FOR_FARMS:
+        # Eight went to the gold with 109 food in the bank and seven farming: thirteen mined,
+        # and for want of wood no farm was laid (25 December).
+        gold_first = False
     return ("gold", "wood") if gold_first else ("wood", "gold")
 
 

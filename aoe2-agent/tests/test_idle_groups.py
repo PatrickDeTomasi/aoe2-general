@@ -142,7 +142,7 @@ class _Game:
         return True
 
     async def capture(self, _after):
-        return np.zeros((1080, 1920, 3), np.uint8)
+        return np.full((1080, 1920, 3), 200, np.uint8)  # No pictures of a group.
 
 
 def _keys(fake):
@@ -379,3 +379,9 @@ def test_a_farm_that_never_looked_paid_does_not_hold_back_the_next():
     }
     assert candidate_by_id("build_farm", replace(_CROWD, **ordered, wood=200)) is not None
     assert candidate_by_id("build_farm", replace(_CROWD, **ordered, wood=130)) is None
+
+
+def test_a_waiting_house_holds_back_no_order_but_farms():
+    """A house waiting for its proof kept six villagers idle for 20 s (25 December)."""
+    state = replace(_CROWD, reserved_resources={"wood": 25})
+    assert group_ready(state) and farm_batch(state) == 0

@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
 from .candidates import RESEED_WOOD, ActionCandidate
+from .castle import HUNGRY
 from .catalog import AGE_UPS, BY_ID
 
 if TYPE_CHECKING:
@@ -46,6 +47,13 @@ _CASTLE_STONE = 650
 # In the Feudal Age everything costs less, and the first raid comes at 21:00: 800 wood lay
 # unused for six minutes before it while no food was there for soldiers (23 December).
 _KEPT_IN_FEUDAL: dict[Resource, int] = {"food": 300, "wood": 250, "gold": 150, "stone": 200}
+# While the Castle Age is short of food, everything else buys it.
+_KEPT_WHILE_HUNGRY: dict[Resource, int] = {"food": 600, "wood": 200, "gold": 100, "stone": 200}
+_FOOD_AFTER_HUNGER = 400
+
+
+def _hungry(state: PolicyState) -> bool:
+    return state.age == "Castle Age" and state.food < HUNGRY
 
 
 # Less is not worth the visit.
@@ -67,6 +75,9 @@ class Trade:
 def wanted_stock(state: PolicyState) -> dict[Resource, int]:
     """What each stock should hold now: the next age's price once its buildings stand."""
     wanted = dict(_WANTED)
+    if _hungry(state):
+        wanted["food"] = _FOOD_AFTER_HUNGER
+        return wanted
     age_up = AGE_UPS.get(state.age)
     if (
         state.age_known
@@ -81,6 +92,8 @@ def wanted_stock(state: PolicyState) -> dict[Resource, int]:
 
 def kept_stock(state: PolicyState) -> dict[Resource, int]:
     """What each stock keeps when it is sold from, or spent from for gold's trades."""
+    if _hungry(state):
+        return dict(_KEPT_WHILE_HUNGRY)
     least = _KEPT_IN_FEUDAL if state.age == "Feudal Age" else _KEPT
     kept = {kind: max(least[kind], amount) for kind, amount in wanted_stock(state).items()}
     if state.age == "Feudal Age" and "advance_to_castle" not in state.pending_actions:

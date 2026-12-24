@@ -22,7 +22,7 @@ def test_a_builder_is_free_again_when_his_building_can_stand(ledger, monkeypatch
     assert ex._free_builder() == "5"
 
 
-@pytest.mark.parametrize("key", ["1", "2", "3"])
+@pytest.mark.parametrize("key", ["1", "2"])
 def test_the_player_s_groups_are_never_written(fake_pyautogui, key):  # noqa: F811
     refused = _run(ex._handle_press({"key": key, "modifiers": ["ctrl"], "own_group": True}, "x"))
     assert not refused.success

@@ -84,7 +84,7 @@ def test_only_the_agent_s_own_groups_can_be_written(fake_pyautogui):  # noqa: F8
     for key in "0123456789":
         order = {"type": "press", "key": key, "modifiers": ["ctrl"], "own_group": True}
         assert _run(ex.execute_action(order)).success is (
-            key in {*ex.ARMY_GROUPS, *ex.BUILDER_GROUPS, ex._WALL_GROUP}
+            key in ex.ARMY_GROUPS + ex.BUILDER_GROUPS or key in {ex._WALL_GROUP, ex._HANDS_GROUP}
         )
     assert not {"1", "2"} & {*ex.ARMY_GROUPS, *ex.BUILDER_GROUPS, ex._WALL_GROUP}
 

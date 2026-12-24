@@ -31,4 +31,9 @@ def portraits_shown(frame: np.ndarray, first: tuple[int, int]) -> int:
     return _IN_A_ROW
 
 
-__all__ = ["portraits_shown"]
+def portrait_at(first: tuple[int, int], index: int, height: int) -> tuple[int, int]:
+    """The middle of the picture `index` places after the first."""
+    return int(first[0] + index * _PITCH * height), first[1]
+
+
+__all__ = ["portrait_at", "portraits_shown"]

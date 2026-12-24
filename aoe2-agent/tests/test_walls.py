@@ -437,8 +437,12 @@ def test_whoever_is_too_many_leaves_the_crew(monkeypatch, fake_pyautogui, boxed,
     async def drag(_start, _end):
         return None
 
-    async def drop():
-        selected[0] -= 1
+    clicked = []
+
+    async def drop(index):
+        # A second click in the same place is a double click: everybody in view.
+        selected[0] = 22 if clicked and clicked[-1] == index else selected[0] - 1
+        clicked.append(index)
 
     async def press(_step, _intent):
         kept.append(selected[0])
@@ -448,7 +452,7 @@ def test_whoever_is_too_many_leaves_the_crew(monkeypatch, fake_pyautogui, boxed,
         return _panel(selected[0])
 
     monkeypatch.setattr(ex, "_drag_mouse", drag)
-    monkeypatch.setattr(ex, "_drop_first_of_group", drop)
+    monkeypatch.setattr(ex, "_drop_from_group", drop)
     monkeypatch.setattr(ex, "_handle_press", press)
     ex.set_preview_capture_fn(capture)
     try:

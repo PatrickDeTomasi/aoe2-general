@@ -35,4 +35,45 @@ def has_berries(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool
     return largest <= _LARGEST_SPECK * max((rgb.shape[0] / 1080) ** 2, 1.0)
 
 
-__all__ = ["has_berries"]
+# The fruit trees of the desert maps, called a tree while no villager stands near: 750 food
+# beside the Town Center lay untouched (25 December). Their yellow fruit covers 1.7 to 7% of
+# the box, and at most 0.3% of any other tree as dark; palms have it too, but are light.
+_LEAST_FRUIT, _LEAST_FRUIT_SHARE = 30, 0.01
+_LEAST_DARK_LEAVES = 0.1
+
+
+def has_fruit(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool:
+    """Whether the box in this RGB picture holds dark trees full of yellow fruit."""
+    x1, y1, x2, y2 = (max(round(side), 0) for side in box)
+    part = rgb[y1:y2, x1:x2]
+    if part.size == 0:
+        return False
+    hue, saturation, value = cv2.split(cv2.cvtColor(np.ascontiguousarray(part), cv2.COLOR_RGB2HSV))
+    leaves = (hue >= 25) & (hue <= 60) & (value < 75)
+    yellow = ((hue >= 22) & (hue <= 30) & (saturation > 165) & (value > 110)).astype(np.uint8)
+    if float(leaves.mean()) < _LEAST_DARK_LEAVES or float(yellow.mean()) < _LEAST_FRUIT_SHARE:
+        return False
+    return cv2.connectedComponents(yellow)[0] - 1 >= _LEAST_FRUIT
+
+
+# A bush of either kind is at least 15% dark leaves; a wood of palms on the sand, whose
+# ground passes for berry red, at most 9%: villagers found "no wood" beside it (25 December).
+_LEAST_DARK_BUSH = 0.12
+
+
+def is_palms(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool:
+    """Whether a "berry bush" in this RGB picture is a light wood of palms."""
+    x1, y1, x2, y2 = (max(round(side), 0) for side in box)
+    part = rgb[y1:y2, x1:x2]
+    if part.size == 0:
+        return False
+    hue, saturation, value = cv2.split(cv2.cvtColor(np.ascontiguousarray(part), cv2.COLOR_RGB2HSV))
+    leaves = (hue >= 25) & (hue <= 60) & (value < 75)
+    sand = (hue >= 5) & (hue <= 20) & (value > 120) & (saturation > 60)
+    return float(leaves.mean()) < _LEAST_DARK_BUSH and float(sand.mean()) >= _LEAST_SAND
+
+
+_LEAST_SAND = 0.2
+
+
+__all__ = ["has_berries", "has_fruit", "is_palms"]

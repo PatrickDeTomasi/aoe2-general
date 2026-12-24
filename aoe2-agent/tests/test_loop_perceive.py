@@ -486,6 +486,7 @@ def test_fast_hud_observation_publishes_before_full_detection(tmp_path, gates) -
 def test_stream_spatial_publications_continue_while_hud_is_slow(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(perceive, "_VIEW_SERVES_SECONDS", 0.5)
     source = GameSource()
     ctx = _context(tmp_path, source)
     hud_started = asyncio.Event()

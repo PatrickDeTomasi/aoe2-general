@@ -68,8 +68,9 @@ _DETECTION_INTERVAL = 0.2
 # The bar settles each purchase, and the next action waits for it. A read takes 40 ms.
 _HUD_INTERVAL = 0.25
 # A background view this recent is not renewed: the pass would only hold up the one the
-# next action asks for. In a game 537 of 937 passes were thrown away.
-_VIEW_SERVES_SECONDS = 1.5
+# next action asks for. In a game 537 of 937 passes were thrown away. The detector shares
+# the graphics chip with the game: without a pause between passes each took 1.3 s, not 0.5.
+_VIEW_SERVES_SECONDS = 4.0
 _DETECT_DRAIN_TIMEOUT = 12.0
 
 

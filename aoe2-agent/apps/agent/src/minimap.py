@@ -165,9 +165,12 @@ _GOLD_TOLERANCE = 40
 _MIN_GOLD_AREA = 8
 # Ground under trees, also after they are felled: the view there must show a tree.
 _FOREST = (21, 118, 21)
+# The denser trees among them, up to half of a forest: "no wood near the base" with four
+# forests around it, and nine villagers idle (25 December).
+_DENSE_FOREST = (0, 114, 0)
 _FOREST_TOLERANCE = 6
 # The forest is cut into pieces of this size, at 1080p; this share must be forest.
-_FOREST_PIECE = (14, 8)
+_FOREST_PIECE = (10, 6)
 _FOREST_SHARE = 0.6
 
 
@@ -184,7 +187,7 @@ def resource_places(
         mask = _near(region, _GOLD[0], _GOLD_TOLERANCE) | _near(region, _GOLD[1], _GOLD_TOLERANCE)
         spots = _blobs(mask & diamond.inside, _MIN_GOLD_AREA * scale * scale)
     else:
-        spots = _pieces(_near(region, _FOREST, _FOREST_TOLERANCE) & diamond.inside, scale)
+        spots = _pieces(_forest(region) & diamond.inside, scale)
     return tuple(
         ResourcePlace((round(left + x), round(top + y)), diamond.place(left + x, top + y))
         for x, y in spots
@@ -270,7 +273,7 @@ def _is_open(ground: NDArray[np.uint8]) -> bool:
     red, green, blue = (ground[:, :, channel].astype(np.int16) for channel in range(3))
     dark = (red + green + blue) < 60
     water = (blue > green) & (blue > 110)
-    blocked = dark | water | _near(ground, _FOREST, _FOREST_TOLERANCE)
+    blocked = dark | water | _forest(ground)
     for color in _PALETTE:
         blocked |= _colored(ground, color)
     return float(blocked.mean()) < 0.1
@@ -286,6 +289,12 @@ def _blobs(
         for label in range(1, count)
         if least <= stats[label][cv2.CC_STAT_AREA] <= most
     ]
+
+
+def _forest(region: NDArray[np.uint8]) -> NDArray[np.bool_]:
+    return _near(region, _FOREST, _FOREST_TOLERANCE) | _near(
+        region, _DENSE_FOREST, _FOREST_TOLERANCE
+    )
 
 
 def _pieces(mask: NDArray[np.bool_], scale: float) -> list[tuple[float, float]]:

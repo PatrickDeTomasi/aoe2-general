@@ -19,7 +19,12 @@ from typing import TYPE_CHECKING
 
 from ..home_food import FREE_FOOD
 from .allocation import Allocation
-from .candidates import SOLDIERS_BEFORE_SECOND_RANGE, ActionCandidate, too_few_farmers
+from .candidates import (
+    SOLDIERS_BEFORE_SECOND_RANGE,
+    ActionCandidate,
+    replant_wood,
+    too_few_farmers,
+)
 from .catalog import BY_ID, FEUDAL_BUILDINGS
 from .crowd import farms_deserted, idle_to, ring_wanted
 from .gather import gather_points_due
@@ -674,9 +679,21 @@ def _feudal_steps(
         # 690 wood lay there from 23:00 to 25:00 while 150 food were missing for the age, and
         # the raid of the Castle Age came first (24 December). It turns the one into the other.
         steps.insert(steps.index("advance_to_castle") + 1, "build_market")
+    if _gold_lies_idle(state) and _unpaid("market", state):
+        # It turns gold into the food that is missing: 1,300 gold lay there at 26:00 while
+        # ten farmers saved up for the Castle Age for six minutes (24 December).
+        steps = [s for s in steps if s != "build_market"]
+        steps.insert(steps.index("advance_to_castle") + 1, "build_market")
+        if state.uncommitted("wood") < _MARKET_PRICE:
+            steps = [s for s in steps if s not in _WAIT_FOR_MARKET]
     if spare_miners := _spare_miners(state, possible):
         steps = [s for s in steps if s != spare_miners]
         steps.insert(steps.index("advance_to_castle") + 1, spare_miners)
+    if replant_wood(state) and "research_horse_collar" in possible:
+        # Each farm then feeds nearly half as long again, for the wood of one. It came at
+        # 28:00, after every farm had worn out once (25 December).
+        steps = [s for s in steps if s != "research_horse_collar"]
+        steps.insert(steps.index("build_house"), "research_horse_collar")
     if range_first or archers_first:  # Archers eat nothing: the farms wait this once, also with little food.
         return steps
     return [*_against_hunger(state, lacking), *steps]
@@ -710,6 +727,15 @@ def _spare_soldiers(state: PolicyState) -> list[str]:
     return spare
 
 
+def _gold_lies_idle(state: PolicyState) -> bool:
+    return state.uncommitted("gold") >= _GOLD_FOR_THE_MARKET
+
+
+_GOLD_FOR_THE_MARKET, _MARKET_PRICE = 450, 175
+_WAIT_FOR_MARKET = frozenset({
+    "build_mill", "build_lumber_camp", "build_mining_camp", "build_blacksmith", "build_tower",
+    "research_horse_collar", "research_double_bit_axe", "train_skirmisher", "train_spearman",
+})
 _MILITIA_GOLD = 40
 _WAIT_FOR_CASTLE_BUILDINGS = frozenset({"build_farm", "research_horse_collar"})
 _WAIT_FOR_BARRACKS = frozenset(

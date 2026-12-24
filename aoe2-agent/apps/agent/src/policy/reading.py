@@ -58,6 +58,25 @@ def building_check_due(state: PolicyState) -> ActionCandidate | None:
     return CHECK_BUILDING_CANDIDATE
 
 
+_ROOM_FROM = 15  # The first houses have their place in the build order.
+
+
+def room_first(
+    state: PolicyState, candidates: tuple[ActionCandidate, ...]
+) -> ActionCandidate | None:
+    """In a full town, a crew for the house nobody finishes, or else the next house.
+
+    Walls, idle villagers and readings came before it: the town stood at 55/55 from 28:00
+    to 37:00 with 1,500 of everything, and the attack met eleven soldiers (25 December).
+    """
+    full = state.population + state.pending_population >= state.population_cap >= _ROOM_FROM
+    if not state.population_known or not full or state.bell_rung:
+        return None
+    if state.overdue_building == "house" and (check := building_check_due(state)):
+        return check
+    return next((c for c in candidates if c.id == "build_house"), None)
+
+
 READ_ARMY = "read_army"
 
 READ_ARMY_CANDIDATE = ActionCandidate(
@@ -145,5 +164,6 @@ __all__ = [
     "army_reading_due",
     "due_reading",
     "elite_upgrade_unread",
+    "room_first",
     "unique_unit_reading_due",
 ]

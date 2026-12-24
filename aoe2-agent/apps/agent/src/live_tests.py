@@ -706,6 +706,19 @@ def _stats(events: Events) -> Result:
 
 
 _D = "2026-12-22"
+def _quick_home(events: Events) -> Result:
+    if len(_of(events, "hands_at_home")) < 10:
+        return None
+    took = [e["took_ms"] for e in _of(events, "act_execution_outcome") if e["action"] in ("build_farm", "build_house")]
+    mean = sum(took) / len(took) / 1000
+    return mean <= 3.5, f"{len(took)} orders, {mean:.1f} s each"
+
+
+def _side(events: Events) -> Result:
+    done = [bool(e["success"]) for e in _of(events, "side_order")]
+    return None if len(done) < 10 else (sum(done) >= 0.8 * len(done), f"{sum(done)} of {len(done)}")
+
+
 TESTS: tuple[LiveTest, ...] = (
     LiveTest("setup-hold", _D, "Match setup hardly holds up play", "Play starts within 0.7 s of the first key", _held_play),
     LiveTest("setup-time", _D, "Clock, scores and players are read quickly beside play", "Done within 5 s",
@@ -822,6 +835,11 @@ TESTS: tuple[LiveTest, ...] = (
     LiveTest("announcer", _D, "Attacks are called out in time", "The window says it aloud within 3 s of the alarm, and stays quiet enough to talk over"),
     LiveTest("farm-reseed", _D, "Farms reseed by themselves", "Look for worn-out farms late in the game"),
     LiveTest("small-trees", _D, "Normal trees help find wood", "Play once with Small Trees off and compare the 'assign' result"),
+    LiveTest("home-view", _D, "Farms and houses are placed without waiting for a new view", "'hands_at_home' ten times, and those orders take 3.5 s on average at most", _quick_home),
+    LiveTest("side-orders", _D, "Villagers and soldiers are queued before slow orders", "'side_order' ten times, 80 % of them pressed", _side),
+    LiveTest("no-bare-sites", _D, "Every paid building is finished", "No foundation stands bare for a minute, also under the army window ('crew_sent')"),
+    LiveTest("room-first", _D, "A full town gets its house first", "The town never stays at its population limit for a minute with wood in the bank"),
+    LiveTest("dense-forest", _D, "Idle villagers find the forests on the minimap", "'crowd_places' shows wood in reach on a desert map"),
 )
 
 

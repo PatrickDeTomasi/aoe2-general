@@ -507,3 +507,19 @@ def test_check_alarm_treats_an_own_unit_as_no_threat() -> None:
     ]
     ownership = {f"s{i}": (Owner.OWN, 0.9) for i in range(3)}
     assert GoalManager().check_alarm(entities, ownership) is False
+
+
+def test_a_population_that_flashes_counts_as_read_for_a_moment(monkeypatch) -> None:
+    """In a full town half the readings failed, and no house was ordered (25 December)."""
+    from gameplay_agent import goals
+
+    now = [100.0]
+    monkeypatch.setattr(goals.time, "monotonic", lambda: now[0])
+    manager = GoalManager()
+    assert not manager.observed_population
+    manager.update_resource_readings({"food": 1, "population": "55/55"})
+    now[0] = 104.0
+    manager.update_resource_readings({"food": 1})
+    assert manager.observed_population
+    now[0] = 120.0
+    assert not manager.observed_population

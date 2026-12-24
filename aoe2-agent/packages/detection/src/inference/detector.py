@@ -23,8 +23,9 @@ import numpy as np
 from core import DetectedEntity
 
 from ._ultralytics_results import yolo_boxes_to_lists
-from .berries import has_berries
+from .berries import has_berries, has_fruit, is_palms
 from .cows import BOAR_LIKE, is_cow
+from .goats import is_goat
 from .mock import mock_detect
 from .model_metadata import parse_ultralytics_names
 from .onnx_layout import UnknownOnnxLayoutError, decode_example
@@ -50,6 +51,7 @@ _GPU_RETRIES = 3
 # the agent to send a villager (0.45).
 _SMALL_ANIMALS = frozenset({"sheep", "goose", "goat", "turkey", "boar", "deer", "wolf"})
 _SHEEP_BY_COLOUR = 0.7
+_GOAT_LIKE = frozenset({"villager", "deer"})
 # An animal too light for a boar.
 _COW_BY_COLOUR = 0.7
 # A bush whose berries show, and how sure the model must be of one that shows none.
@@ -731,6 +733,7 @@ class EntityDetector:
 
         entities = self._with_berries_told(entities, image)
         entities = self._with_cows_told(entities, image)
+        entities = self._with_goats_told(entities, image)
         self.snowy = is_snowy(box.chw)
         if self.snowy:
             entities = self._with_sheep_on_snow(entities, image)
@@ -748,7 +751,14 @@ class EntityDetector:
         rgb = np.asarray(image.convert("RGB"))
         kept = [e for e in entities if e.class_name not in ("tree", "berry_bush")]
         for entity in maybe:
-            if has_berries(rgb, entity.bbox):
+            if is_palms(rgb, entity.bbox):
+                tree = entity.class_name == "tree"
+                kept.append(
+                    entity
+                    if tree
+                    else replace(entity, id=self._generate_id("tree"), class_name="tree")
+                )
+            elif has_berries(rgb, entity.bbox) or has_fruit(rgb, entity.bbox):
                 was_tree = entity.class_name == "tree"
                 kept.append(
                     replace(
@@ -777,6 +787,26 @@ class EntityDetector:
                 confidence=max(e.confidence, _COW_BY_COLOUR),
             )
             if e.class_name in BOAR_LIKE and is_cow(rgb, e.bbox)
+            else e
+            for e in entities
+        ]
+
+    def _with_goats_told(
+        self, entities: list[DetectedEntity], image: Image.Image
+    ) -> list[DetectedEntity]:
+        """The entities, with each "villager" or "deer" that wears only a collar named a
+        sheep: both are herded and eaten the same way."""
+        if not any(e.class_name in _GOAT_LIKE for e in entities):
+            return entities
+        rgb = np.asarray(image.convert("RGB"))
+        return [
+            replace(
+                e,
+                id=self._generate_id("sheep"),
+                class_name="sheep",
+                confidence=max(e.confidence, _SHEEP_BY_COLOUR),
+            )
+            if e.class_name in _GOAT_LIKE and is_goat(rgb, e.bbox)
             else e
             for e in entities
         ]

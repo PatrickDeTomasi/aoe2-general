@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -366,3 +367,33 @@ def test_a_refused_first_choice_never_falls_back_to_the_neighbour() -> None:
     )
 
     assert neighbour.id != farm.id
+
+
+@pytest.mark.parametrize(("commands", "home"), [(1, 1), (0, 0)])
+def test_the_view_the_home_key_led_to_stays_known_as_home(commands: int, home: int) -> None:
+    """The first look after the key counts as a camera reset; the home view was never used
+    in the first match with it (25 December). A view that jumps by itself is not home."""
+    ledger = ActionLedger()
+    source = GameSource(ledger=ledger)
+    limits = MotionLimits()
+
+    def raw(identifier: int, at: float, pixels: np.ndarray, command: int) -> RawSpatial:
+        capture = replace(
+            StreamCapture(
+                NativeCapture(pixels.tobytes(), 640, 360, at, (0, 0, 640, 360)),
+                identifier, 0, 0, 0, 0, 0,
+            ),
+            camera_command_revision=command,
+        )
+        analysis = analysis_pixels(pixels.tobytes(), *_SIZE, limits)
+        return RawSpatial(capture, b"jpeg", prepare_detections((), pixels), analysis.tobytes(), {})
+
+    async def drive() -> None:
+        await source.integrate_spatial(raw(1, 1.0, _pixels(), 0))
+        ledger.camera_command_revision = commands
+        ledger.home_view.camera = ledger.camera_revision
+        await source.integrate_spatial(raw(2, 1.2, np.zeros_like(_pixels()), commands))
+
+    asyncio.run(drive())
+    assert ledger.camera_revision == 1
+    assert ledger.home_view.camera == home

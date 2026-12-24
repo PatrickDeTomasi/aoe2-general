@@ -289,6 +289,7 @@ _FEUDAL = {
     "building_counts": {"farm": 6}, "gold": 60,
     "villager_jobs": {"food": 13, "wood": 8, "gold": 3, "stone": 0},
     "pending_villagers": 1, "pending_population": 1,
+    "researched": frozenset({"horse_collar"}),
     "visible_classes": frozenset({"tree", "villager", "town_center"}),
 }
 
@@ -335,8 +336,8 @@ def test_gold_in_the_bank_calls_for_the_archery_range_before_farms():
     assert _guard_step(**town, wood=120) not in {"build_farm", "build_mining_camp"}
     assert _guard_step(**town, wood=180) == "build_archery_range"
     ranged = {**town, "buildings_seen": town["buildings_seen"] | {"archery_range"}}
-    assert _guard_step(**ranged, wood=60) == "train_archer"
-    assert _guard_step(**{**ranged, "gold": 200, "food": 200}, wood=60) == "train_skirmisher"
+    assert _guard_step(**ranged, wood=100) == "train_archer"
+    assert _guard_step(**{**ranged, "gold": 200, "food": 200}, wood=100) == "train_skirmisher"
 
 
 def test_spare_wood_and_gold_make_archers_while_food_is_gathered():
@@ -610,6 +611,30 @@ def test_far_sheep_go_to_the_foot_of_the_town_center(monkeypatch, ledger, panel,
     assert len(left) == 1 and abs(left[0][0] - 1500) <= 15
     assert len(orders) == sent and all(650 < y < 720 and 810 < x < 960 for x, y in orders)
     assert "herd_sheep" in ex.ledger_policy_state().suppressed_actions
+
+
+def test_pictures_of_a_group_read_as_a_building_are_a_group(monkeypatch, ledger):
+    from tests.test_walls import _panel
+
+    async def pressed(_action):
+        ledger.selected_unit = "mill"
+        return ex.ActionResult(True, "ok")
+
+    async def capture(_after):
+        return _panel(shown[0])
+
+    import asyncio
+
+    monkeypatch.setattr(ex, "execute_action", pressed)
+    monkeypatch.setattr(ex, "get_game_window_rect", lambda: (0, 0, 1920, 1080))
+    ex.set_preview_capture_fn(capture)
+    try:
+        shown = [3]
+        assert asyncio.run(ex._select_all_idle("test")) is None
+        shown[0] = 0
+        assert asyncio.run(ex._select_all_idle("test")) is not None
+    finally:
+        ex.set_preview_capture_fn(None)
 
 
 @pytest.mark.parametrize("read", ["m", "lml", None])

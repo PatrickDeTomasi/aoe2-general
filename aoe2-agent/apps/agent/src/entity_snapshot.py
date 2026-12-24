@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from typing import Protocol, runtime_checkable
 
@@ -110,6 +110,28 @@ def snapshot_entity(entity: object) -> EntitySnapshot:
         bbox=None,
         center=(0.0, 0.0),
         confidence=0.0,
+    )
+
+
+# A bush is a tenth of the screen's height, a patch of them a fifth.
+_BIGGEST_BUSHES = 0.23
+
+
+def forests_named(
+    entities: Sequence[EntitySnapshot], height: int
+) -> tuple[EntitySnapshot, ...]:
+    """The same, with "bushes" that are far too large called what they are: forest.
+
+    In a sample of 70 frames all twelve such boxes looked at held a wood. The agent
+    then found no tree beside it, and looked for berries there.
+    """
+    return tuple(
+        replace(e, class_name="tree")
+        if e.class_name == "berry_bush"
+        and e.bbox is not None
+        and max(e.bbox[2] - e.bbox[0], e.bbox[3] - e.bbox[1]) > _BIGGEST_BUSHES * height
+        else e
+        for e in entities
     )
 
 

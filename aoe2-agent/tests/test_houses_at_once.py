@@ -163,6 +163,24 @@ def test_each_farm_of_a_row_is_settled_by_its_own_wood(placing, monkeypatch):
     assert len(ledger.foundations) == 3
 
 
+def test_a_row_of_farms_outlives_the_settling_of_its_first(placing, monkeypatch):
+    """The HUD settled the first farm while the second was placed (25 December)."""
+    ex.observe_hud(24, 35, {"food": 300, "wood": 233, "gold": 0, "stone": 0}, villagers=24)
+    monkeypatch.setattr(ex, "farms_in_a_row", lambda _state: 2)
+    ledger = ex.current_ledger()
+
+    async def first(step):
+        if step["type"] != "press":
+            ex._note_pending_placement(ex._FARM_KEY, point=(900, 500))
+        elif step["key"] == ex._FARM_KEY:
+            ledger.pending_placements.clear()
+        return ex.ActionResult(True, "ok")
+
+    monkeypatch.setattr(ex, "execute_action", first)
+    assert _run(ex._place_farm_row({**_STEP, "building_key": ex._FARM_KEY}, "farm")).success
+    assert [p.amount_before for p in ledger.pending_placements] == [173]
+
+
 def test_the_builder_is_sent_on_to_unfinished_buildings_once(monkeypatch, fake_pyautogui):  # noqa: F811
     """In match QQ three houses and two camps stood as foundations at 35/35 people."""
     ledger = ex.current_ledger()

@@ -100,6 +100,10 @@ def _share(count: float, target: int | float | str) -> float:
     return count / goal if goal > 0 else 0.0
 
 
+# So long a population that can't be read counts as the last one read.
+_POPULATION_HOLDS_SECONDS = 10.0
+
+
 class GoalManager:
     """Manages active and completed goals, computes progress and rewards."""
 
@@ -108,6 +112,7 @@ class GoalManager:
         self.completed_goals: list[Goal] = []
         self._prev_state: dict[str, object] | None = None
         self._resource_readings: dict[str, object] = {}
+        self._population_read_at: float | None = None
         self._alarm_active: bool = False
         self._alarm_at = -1e9
         # The enemy soldiers in view behind the last alarm, by entity id.
@@ -328,7 +333,17 @@ class GoalManager:
 
     @property
     def observed_population(self) -> bool:
-        return "population" in self._resource_readings
+        """Whether the population is read, or was a moment ago. The number flashes while the
+        town is full: half the readings failed, and with each one houses, villagers and the
+        order of the Castle Age were off. It stood at 55/55 for five minutes (25 December)."""
+        if "population" in self._resource_readings:
+            return True
+        read_at = self._population_read_at
+        return (
+            bool(self._resource_readings)
+            and read_at is not None
+            and time.monotonic() - read_at <= _POPULATION_HOLDS_SECONDS
+        )
 
     def update_resource_readings(
         self, readings: dict[str, object], memory: AgentMemory | None = None
@@ -340,6 +355,8 @@ class GoalManager:
                 memory.apply_hud_readings({})
             return
         self._resource_readings = readings
+        if "population" in readings:
+            self._population_read_at = time.monotonic()
         log.debug("resource_readings_cached", **readings)
 
         # Also update the memory's game state if provided

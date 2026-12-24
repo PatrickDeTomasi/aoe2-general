@@ -27,6 +27,7 @@ from ..policy.reading import (
     ALL_BACK_TO_WORK_CANDIDATE,
     building_check_due,
     due_reading,
+    room_first,
 )
 from ..policy.rebuild import against_countdown, rebuild_order
 from ..policy.request import opening_decides, policy_request, state_for_frame
@@ -201,6 +202,16 @@ async def act_once(
                 )
                 operation_before = ctx.ledger.next_operation_id if ctx.ledger is not None else 0
                 action_clock.start()
+                for side in _side_orders(ctx, current_state, candidates, selected):
+                    if not (order := validate_actions(side.render())):
+                        continue
+                    done = await ctx.actuator.execute(order)
+                    log.info(
+                        "side_order", action=side.id, before=selected.id,
+                        success=all(result.success for result in done),
+                        took_ms=action_clock.total_ms(),
+                    )
+                action_clock.start()
                 results = await ctx.actuator.execute(actions)
                 took_ms, spent_ms = action_clock.total_ms(), action_clock.breakdown()
                 ctx.controller.record_attempt(selected.id)
@@ -225,6 +236,44 @@ async def act_once(
                     spent_ms=spent_ms,
                 )
                 return latest.publication_version
+
+
+# What is ordered by keys at its building, without a look at the map.
+_BY_KEYS = ("queue_villager", "train_", "research_", "advance_to_", "wait", DEFEND_BASE)
+_MOST_SIDE_ORDERS = 2
+
+
+def _side_orders(
+    ctx: LoopContext,
+    state: PolicyState,
+    candidates: tuple[ActionCandidate, ...],
+    selected: ActionCandidate,
+) -> tuple[ActionCandidate, ...]:
+    """Villagers and soldiers to queue by a few keys before an order that takes seconds.
+
+    One order at a time, the Town Center and the barracks stood still while a farm was
+    placed for ten seconds. Only what the build order wants as well, and what the bank pays
+    beside the order itself.
+    """
+    if not ctx.fixed_opening or ctx.ledger is None or selected.id.startswith(_BY_KEYS):
+        return ()
+    bank = {kind: state.uncommitted(kind) - price for kind, price in selected.cost.items()}
+    found: list[ActionCandidate] = []
+    for start in ("queue_villager", "train_"):
+        possible = tuple(
+            c for c in candidates
+            if c.id.startswith(start)
+            and all(bank.get(k, state.uncommitted(k)) >= price for k, price in c.cost.items())
+        )
+        if opening_decides(ctx, state):
+            order = opening_order(state, possible, game_clock.last_seconds())
+        else:
+            order = castle_order(state, possible)
+        if order is not None and order.id.startswith(start):
+            found.append(order)
+            for kind, price in order.cost.items():
+                bank[kind] = bank.get(kind, state.uncommitted(kind)) - price
+    return tuple(found[:_MOST_SIDE_ORDERS])
 
 
 def _settle_attempt(
@@ -341,6 +390,8 @@ def _choose_action(
         return breakers, "fallback", "enemy_countdown"
     if defence := find_candidate(candidates, DEFEND_BASE):
         return defence, "fallback", "under_attack"
+    if room := room_first(state, candidates):
+        return room, "fallback", "town_full"
     # An attack is no reason to stand idle: the last one lasted most of the game.
     if crowd := farms_order(state) or crowd_order(state, candidates):
         return crowd, "fallback", "idle_crowd"

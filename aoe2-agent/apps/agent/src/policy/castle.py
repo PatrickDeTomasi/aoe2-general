@@ -28,6 +28,10 @@ _UPGRADES = (
 )
 # So many soldiers stand before a Town Center and the economy take the wood.
 _GUARD = 20
+# Below this much food everything that eats waits. From 28:00 to 42:00 there were 50 to 200,
+# beside 450 wood and 350 gold nobody could spend: no market stood to trade them, and every
+# order for a farm failed for want of ground (25 December).
+HUNGRY = 200
 # So many spearmen for each skirmisher: they stop horsemen and elephants, and cost no gold.
 _SPEARMEN_SHARE = 1.0
 
@@ -46,6 +50,10 @@ def castle_order(
     if state.villagers + state.pending_villagers < _VILLAGERS and state.pending_villagers < 2:
         steps.append("queue_villager")
     steps.append("build_house")
+    if state.food < HUNGRY:
+        steps += ["build_market", *(["build_mill"] if "mill" in state.used_up else [])]
+        if 2 * state.villager_jobs.get("food", 0) < state.villagers:
+            steps.append("build_farm")
     if guard >= _UPGRADES_FROM:
         steps += _UPGRADES
     soldiers = ["train_skirmisher", "train_archer"] if guard < _ARMY and on_order < _ON_ORDER else []
@@ -61,4 +69,4 @@ def castle_order(
     return next((by_id[step] for step in steps if step in by_id), None)
 
 
-__all__ = ["castle_order"]
+__all__ = ["HUNGRY", "castle_order"]
