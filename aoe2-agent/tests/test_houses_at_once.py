@@ -197,7 +197,8 @@ def _crew_setup(monkeypatch, *, food=900, wood=60):
     sent, boxed = [], []
     ex.observe_hud(40, 55, {"food": food, "wood": wood, "gold": 300, "stone": 0}, villagers=40)
 
-    async def box(spots, kind, count=None):
+    async def box(spots, kind, count=None, *, for_walls=True):
+        assert not for_walls  # Group 4 stays the wall crew.
         boxed.append((spots, kind, count))
         return count
 
@@ -233,3 +234,20 @@ def test_no_crew_while_the_bell_rings(monkeypatch):
     ex.current_ledger().bell_rung_at = 1.0
     assert _run(ex._send_crew("market", (600, 500))) == 0
     assert sent == []
+
+
+def test_a_house_never_built_sends_someone_at_work_for_the_next(clock):  # noqa: F811
+    """Both builders were shut in behind the mill, and got five houses (24 December)."""
+    ledger = ex.current_ledger()
+    ledger.idle_present = True
+    ledger.builders = {"6": 0.0, "5": 0.0}
+    assert ex._select_villager_step("house")["type"] == "press"
+    clock.advance(100.0)
+    ledger.building_purchases["house"] = ex._PurchasedBuilding(
+        1, frozenset(), purchased_at=ex._now() - 90.0
+    )
+    ex._expire_unfinished_purchases()
+    assert not ledger.builders
+    assert ex._select_villager_step("house")["type"] == "click"
+    clock.advance(ex._SHUT_IN_SECONDS + 1)
+    assert ex._select_villager_step("house")["type"] == "press"

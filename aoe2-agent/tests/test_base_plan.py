@@ -293,3 +293,22 @@ def test_a_lumber_camp_is_found_when_the_far_cutters_are_too_spread(monkeypatch)
     site = _site(resources=trees)
     monkeypatch.setitem(site.__dict__, "far_cutters", ((-10.0, 0.0), (12.0, 0.0), (0.0, 12.0)))
     assert _spots(site, "lumber_camp", 2, frozenset({"tree"}))
+
+
+def test_the_mill_leaves_the_villagers_at_the_berries_a_way_out():
+    """It filled the gap between a house and the berries, with both builders behind it: five
+    paid houses were never begun (24 December)."""
+    bushes = [("berry_bush", (9.5 + x, 1.5 + y)) for x in range(2) for y in range(3)]
+    house = ("house", 2, (4.0, 1.0))
+    berries = frozenset({"berry_bush"})
+    assert _spots(_site((), bushes), "mill", 2, berries)[0] == (6.0, 1.0)  # Wall to wall.
+    for best in _spots(_site((house,), bushes), "mill", 2, berries)[:3]:
+        assert not _overlap(best, house[2], 2 + 2, 2)
+
+
+def test_ground_with_no_way_out_is_seen():
+    # Open to the top only, three tiles wide.
+    ring = {(7, 0), (7, 1), (7, 2), (8, 3), (9, 3), (10, 3), (11, 0), (11, 1), (11, 2)}
+    site = Site(_GRID, [], [], None, frozenset(ring | {(7, 3), (11, 3)}))
+    assert base_plan._shuts_in(site, (9.5, -0.5), 3)
+    assert not base_plan._shuts_in(site, (9.5, 6.5), 3)

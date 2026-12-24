@@ -73,6 +73,11 @@ _CAMPS_APART = 5.0
 _FOLLOWS_FOREST = 3.5
 _STILL_NEAR = 2
 _NEAR_CUTTERS = 4.0
+# A mill filled the two tiles between a house and the berries. Both builders stood behind it,
+# shut in until the berries were gone: five paid houses were never begun, and the town stayed
+# at 10/10 from 3:20 to 9:30 (24 December).
+_SHUTS_IN_COST = 30.0
+_POCKET_REACH = 7
 _MILL_GROUND = 2  # Tiles beside the berries that are kept for their mill.
 # Tiles of trees near a lumber camp that make a forest; a single tree is soon gone.
 # Four loose ones beside the Town Center counted 8 and got the first camp, forests 14 to 20.
@@ -295,6 +300,8 @@ def _touching(site: Site, edge: int, serves: frozenset[str], *, far: bool = Fals
             cost += _BEYOND_WALLS_COST
         if "tree" in serves and near < _FOREST_TILES:
             cost += _LONE_TREE_COST
+        if "berry_bush" in serves and _shuts_in(site, middle, edge):
+            cost += _SHUTS_IN_COST
         away = min(math.dist(middle, home) for home in homes)
         if far:  # Good for most of them, not for the nearest.
             away = sum(math.dist(middle, home) for home in homes) / len(homes)
@@ -302,6 +309,29 @@ def _touching(site: Site, edge: int, serves: frozenset[str], *, far: bool = Fals
                 continue
         ranked.append((away - 0.5 * min(near, 16) + cost, middle))
     return [middle for _score, middle in sorted(ranked)]
+
+
+def _shuts_in(site: Site, middle: Tile, edge: int) -> bool:
+    """Whether villagers could be shut in by a building here: it stands wall to wall with
+    another, or leaves free ground beside it that no way leads out of."""
+    others: set[tuple[int, int]] = set(_cells((0.0, 0.0), 4))
+    for _name, other, spot in site.placed:
+        others.update(_cells(spot, other))
+    beside = set(_cells(middle, edge + 2))
+    if others & beside:
+        return True
+    taken = site.blocked | set(_cells(middle, edge))
+    window = set(_cells(middle, edge + 2 * _POCKET_REACH))
+    rim = window - set(_cells(middle, edge + 2 * (_POCKET_REACH - 1)))
+    outside = [tile for tile in rim if tile not in taken]
+    reached = set(outside)
+    while outside:
+        x, y = outside.pop()
+        for tile in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if tile in window and tile not in taken and tile not in reached:
+                reached.add(tile)
+                outside.append(tile)
+    return not (beside - taken) <= reached
 
 
 def forest_receded(site: Site, edge: int, camps: int, trees: frozenset[str]) -> bool:

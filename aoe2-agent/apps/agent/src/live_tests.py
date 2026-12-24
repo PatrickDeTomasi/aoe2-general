@@ -802,6 +802,8 @@ TESTS: tuple[LiveTest, ...] = (
     LiveTest("strategist", _D, "Plans keep arriving in one session", "At most 10% of plans fail (was 98%)", _strategist),
     LiveTest("log-size", _D, "The log stays small", "Under 1,500 lines a minute", _log_size),
     LiveTest("stats", _D, "The game leaves full statistics", "Version, computer load and game clock logged all game; glance over the timeline in improvements/timelines", _stats),
+    LiveTest("early-houses-built", _D, "Paid houses are really built", "No builder shut in between mill, house and berries: at most one house of the match is given up",
+             lambda ev: ((n := sum(e.get("building") == "house" for e in _of(ev, "build_completion_never_observed"))) <= 1, f"{n} houses given up") if len(_of(ev, "game_clock")) > 20 else None),
     LiveTest("no-lag", _D, "The agent is never frozen for long", "The worst lag in 10 s is typically under 250 ms",
              _median_below("computer_load", "lag_ms", 250)),
     LiveTest("detector-speed", _D, "Recognition keeps up", "Median under 300 ms (was about 470 with the game at 120 frames a second)",

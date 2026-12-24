@@ -404,6 +404,7 @@ _BUILDING_COMPLETION_SECONDS = 240.0
 _BUILDER_WALK_SECONDS = 10.0
 # A paid house not seen finished after this many times its building time is given up.
 _HOUSE_PATIENCE = 1.5
+_SHUT_IN_SECONDS = 60.0
 # The HUD names the next age the moment an age-up starts, and the progress bar
 # that marks it takes a second or two to show. No age-up finishes this fast: the
 # quickest in the game (Malay, to Feudal) takes 78 s.
@@ -751,6 +752,8 @@ class ActionLedger:
     pending_placements: list[_PendingPlacement] = field(default_factory=list)
     # Paid placements whose buildings can't be finished yet: their builders stay on.
     foundations: list[_PendingPlacement] = field(default_factory=list)
+    # Until then no idle villager builds: he may be the one who couldn't reach the last house.
+    idle_may_be_shut_in_until: float = 0.0
     # Paid buildings no builder was sent back to yet.
     sites: list[_PendingPlacement] = field(default_factory=list)
     # Ground the game refused a building on, by a refused click or a red preview:
@@ -1969,6 +1972,10 @@ def _expire_unfinished_purchases() -> None:
         del ledger.building_purchases[cls]
         if cls == _HOUSE_CLASS:
             ledger.houses_coming = (0, 0.0)  # The first never stood: nobody builds the rest.
+            # Two builders shut in between the mill and the berries got house after house, as
+            # kept builders and as the idle ones. The next goes to someone at work.
+            ledger.builders.clear()
+            ledger.idle_may_be_shut_in_until = _now() + _SHUT_IN_SECONDS
         ledger.record_outcome(
             ActionOutcome(
                 purchased.operation_id,
@@ -4634,9 +4641,11 @@ def _select_villager_step(intent: str) -> dict[str, object]:
     stays selected and the next "q" queues a villager instead of opening the
     menu. Run 2026_08_21_1 lost 19 of 25 placements that way.
     """
-    nothing_is_idle = current_ledger().idle_present is False  # None = no reading yet
-    current_ledger().selected_by = "click" if nothing_is_idle else "idle_press"
-    if nothing_is_idle:
+    ledger = current_ledger()
+    # None = no reading yet.
+    by_click = ledger.idle_present is False or _now() < ledger.idle_may_be_shut_in_until
+    ledger.selected_by = "click" if by_click else "idle_press"
+    if by_click:
         return {
             "type": "click",
             "target_class": "villager",
