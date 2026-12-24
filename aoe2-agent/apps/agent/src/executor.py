@@ -123,6 +123,7 @@ from .policy.reading import (
 from .policy.rebuild import REBUILD_ARMY
 from .policy.state import PolicyState
 from .policy.strike import STRIKE
+from .portraits import portraits_shown
 from .resource_ocr import names_something
 from .select_all import SELECT_ALL_MODIFIERS, SelectAll, view_moved
 from .spend_evidence import ResourceReading, ResourceTrace
@@ -6367,7 +6368,7 @@ async def _draw_ring(intent: str) -> ActionResult:
         return ActionResult(True, "no mending under attack")
     if not missing and ledger.walls_finished_round:
         return await _mend_ring(intent, capture)
-    builders = await _select_wall_builders(_WALL_BUILDERS if missing else _WALL_MENDERS)
+    builders = await _select_wall_builders(_wall_crew() if missing else _WALL_MENDERS)
     if builders < _LEAST_WALL_BUILDERS:
         return ActionResult(False, f"only {builders} builders for the walls")
     enemy, drawn, visited = site.enemy, 0, 0
@@ -6493,6 +6494,12 @@ def _holes_at(
     return found
 
 
+def _wall_crew() -> int:
+    """One in six builds the ring: the town has to pay for soldiers meanwhile."""
+    everyone = current_ledger().villagers or 0
+    return min(max(everyone // 6, _WALL_MENDERS), _WALL_BUILDERS)
+
+
 async def _select_wall_builders(count: int | None = None) -> int:
     """Draw a box around the workers who stand closest together; how many were seen.
 
@@ -6556,7 +6563,10 @@ async def _box_builders(
     around = _crew_box(group)
     left, top, right, bottom = around.x0, around.y0, around.x1, around.y1
     cutters = current_ledger().worker_counts.get("wood")
-    if len(group) < count and kind == "wood" and (cutters is None or cutters >= 2 * count):
+    counted = _preview_capture_fn is not None  # Then who is too many leaves again.
+    if len(group) < count and kind == "wood" and (
+        counted or cutters is None or cutters >= 2 * count
+    ):
         # With fewer cutters the wider box took all ten, and wood ran out (match YY).
         # On the open fields it took eighteen for eight, and nobody farmed for a game
         # minute (match TT). Trees hide cutters from the detector but not from a box: of 15 three were seen,
@@ -6570,12 +6580,41 @@ async def _box_builders(
     ledger = current_ledger()
     ledger.note_selection_input()
     await _drag_mouse((int(left), int(top)), (int(right), int(bottom)))
+    crew = await _trim_selection(count)
     await _handle_press(
         {"key": _WALL_GROUP, "modifiers": ["ctrl"], "own_group": True, "opens_menu": True},
         "Keep the builders of the walls",
     )
     ledger.selected_unit, ledger.group_selected = None, True
-    return len(group)
+    log.info("builders_boxed", seen=len(group), selected=crew, wanted=count, job=kind)
+    return len(group) if crew is None else min(crew, count)
+
+
+_SELECTION_DRAWN_SECONDS = 0.12
+_TRIM_ROUNDS = 3
+
+
+async def _trim_selection(most: int) -> int | None:
+    """Take units out of the selection until `most` are left; how many there were, if known.
+
+    Trees hide cutters from the detector but not from a box. All eleven went to the walls as
+    "six builders" and later thirteen as "three", and no wood came in for five game minutes
+    (match eleven, 24 December). The panel shows a picture of each one selected.
+    """
+    if _preview_capture_fn is None:
+        return None
+    dropped = 0
+    # The row of pictures ends at sixteen: with more, the count goes on once some have left.
+    for _ in range(_TRIM_ROUNDS):
+        frame = await _preview_capture_fn(time.monotonic() + _SELECTION_DRAWN_SECONDS)
+        there = portraits_shown(frame, _layout().first_portrait)
+        if there <= most:
+            break
+        for _ in range(there - most):
+            _check_controls()
+            await _drop_first_of_group()
+        dropped += there - most
+    return there + dropped if there <= most else dropped + most or None
 
 
 def _widened(box: Rect, others: Sequence[tuple[float, float]]) -> tuple[float, float, float, float]:

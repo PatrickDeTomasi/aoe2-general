@@ -414,3 +414,53 @@ def test_few_cutters_are_not_all_swept_into_the_crew(monkeypatch, fake_pyautogui
         ex.current_ledger().worker_counts = {"wood": on_wood}
         _run(ex._box_builders(cutters, "wood", 6))
     assert widths[0] == 120 < widths[1]
+
+
+def _panel(selected):
+    """A frame with the pictures of `selected` villagers in the panel at the bottom."""
+    import numpy as np
+
+    frame = np.full((1080, 1920, 3), 190, dtype=np.uint8)
+    for i in range(min(selected, 16)):
+        frame[923:951, 304 + 35 * i : 332 + 35 * i] = 30
+    return frame
+
+
+@pytest.mark.parametrize(("boxed", "wanted", "crew"), [(11, 6, 6), (19, 3, 3), (3, 4, 3)])
+def test_whoever_is_too_many_leaves_the_crew(monkeypatch, fake_pyautogui, boxed, wanted, crew):  # noqa: F811
+    """Trees hid the cutters: all eleven went to the walls as "six builders" (match eleven)."""
+    monkeypatch.setattr(ex, "get_game_window_rect", lambda: (0, 0, 1920, 1080))
+    monkeypatch.setattr(ex, "_detected_entities", [])
+    selected, kept = [boxed], []
+
+    async def drag(_start, _end):
+        return None
+
+    async def drop():
+        selected[0] -= 1
+
+    async def press(_step, _intent):
+        kept.append(selected[0])
+        return ex.ActionResult(True, "")
+
+    async def capture(_after):
+        return _panel(selected[0])
+
+    monkeypatch.setattr(ex, "_drag_mouse", drag)
+    monkeypatch.setattr(ex, "_drop_first_of_group", drop)
+    monkeypatch.setattr(ex, "_handle_press", press)
+    ex.set_preview_capture_fn(capture)
+    try:
+        ex.current_ledger().worker_counts = {"wood": boxed}
+        assert _run(ex._box_builders([(900, 400), (930, 420)], "wood", wanted)) == crew
+    finally:
+        ex.set_preview_capture_fn(None)
+    assert kept == [crew]
+
+
+def test_the_wall_crew_grows_with_the_town():
+    sizes = []
+    for villagers in (None, 24, 30, 60):
+        ex.current_ledger().villagers = villagers
+        sizes.append(ex._wall_crew())
+    assert sizes == [3, 4, 5, 6]
