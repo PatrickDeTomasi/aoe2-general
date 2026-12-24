@@ -710,6 +710,7 @@ class ActionLedger:
     wall_held: dict[tuple[tuple[int, int], tuple[int, int]], frozenset[tuple[int, int]]] = field(
         default_factory=dict
     )
+    walls_begun_at: float | None = None  # When a crew was last sent to missing lines.
     walls_finished_round: bool = False  # Builders went along the whole ring once more.
     wall_corner_next: int = 0
     ground_watch: GroundWatch = field(default_factory=GroundWatch)
@@ -5040,7 +5041,7 @@ async def _send_crew(building: str, point: tuple[int, int]) -> int:
         if len(spots) < _LEAST_WALL_BUILDERS:
             continue
         near = sorted(spots, key=lambda spot: math.dist(spot, point))[: 2 * _CREW]
-        crew = await _box_builders(near, kind, _CREW)
+        crew = await _box_builders(near, kind, _CREW, for_walls=False)
         _check_controls()
         await _mouse_click(*_translate(*point), "right")
         ledger.crew_sent[building] = _now()
@@ -6368,9 +6369,13 @@ async def _draw_ring(intent: str) -> ActionResult:
         return ActionResult(True, "no mending under attack")
     if not missing and ledger.walls_finished_round:
         return await _mend_ring(intent, capture)
-    builders = await _select_wall_builders(_wall_crew() if missing else _WALL_MENDERS)
+    builders = await _wall_crew_at_work()
+    if builders < _LEAST_WALL_BUILDERS:
+        builders = await _select_wall_builders(_wall_crew() if missing else _WALL_MENDERS)
     if builders < _LEAST_WALL_BUILDERS:
         return ActionResult(False, f"only {builders} builders for the walls")
+    if missing:
+        ledger.walls_begun_at = _now()
     enemy, drawn, visited = site.enemy, 0, 0
     bank = ledger.resources or {}
     stone, wood = _to_int(bank.get("stone", 0)), _to_int(bank.get("wood", 0))
@@ -6494,6 +6499,27 @@ def _holes_at(
     return found
 
 
+# Real seconds, four game minutes, in which the crew of the last ring still builds, or
+# stands beside it.
+_CREW_AT_WALLS_SECONDS = 120.0
+
+
+async def _wall_crew_at_work() -> int:
+    """Select those who built the last ring; how many live. Three rings in seven game minutes
+    called three crews, and by 20:00 fifteen of 32 gathered nothing (match twelve)."""
+    ledger = current_ledger()
+    if (
+        ledger.walls_begun_at is None
+        or _now() - ledger.walls_begun_at > _CREW_AT_WALLS_SECONDS
+        or _preview_capture_fn is None
+    ):
+        return 0
+    await _select_wall_group()
+    crew = await _trim_selection(_WALL_BUILDERS)
+    log.info("wall_crew_again", builders=crew)
+    return crew or 0
+
+
 def _wall_crew() -> int:
     """One in six builds the ring: the town has to pay for soldiers meanwhile."""
     everyone = current_ledger().villagers or 0
@@ -6512,11 +6538,18 @@ async def _select_wall_builders(count: int | None = None) -> int:
     return 0
 
 
+_CASTLE_FOOD = 800
+
+
 def _builders_from() -> tuple[VillagerJob, ...]:
     """Whose work can wait: that of the farmers while more food than wood is in the bank."""
-    bank = current_ledger().resources or {}
+    ledger = current_ledger()
+    bank = ledger.resources or {}
     food, wood = _to_int(bank.get("food", 0)), _to_int(bank.get("wood", 0))
-    if food >= _FOOD_FOR_FARMERS_TO_BUILD and food > wood:
+    # Ten farmers were four by 19:00, and the food for the age came two minutes later (match
+    # twelve): while it is still being saved, the fields keep their people.
+    saving = ledger.current_age == "Feudal Age" and food < _CASTLE_FOOD
+    if food >= _FOOD_FOR_FARMERS_TO_BUILD and food > wood and not saving:
         return "food", "wood"
     return "wood", "food"
 
@@ -6542,7 +6575,11 @@ def _crew_box(spots: Sequence[tuple[float, float]]) -> Rect:
 
 
 async def _box_builders(
-    spots: list[tuple[float, float]], kind: VillagerJob, count: int | None = None
+    spots: list[tuple[float, float]],
+    kind: VillagerJob,
+    count: int | None = None,
+    *,
+    for_walls: bool = True,
 ) -> int:
     count = count or _WALL_BUILDERS
     people = [e.center for e in snapshot_entities(_detected_entities) if e.class_name == "villager"]
@@ -6581,10 +6618,11 @@ async def _box_builders(
     ledger.note_selection_input()
     await _drag_mouse((int(left), int(top)), (int(right), int(bottom)))
     crew = await _trim_selection(count)
-    await _handle_press(
-        {"key": _WALL_GROUP, "modifiers": ["ctrl"], "own_group": True, "opens_menu": True},
-        "Keep the builders of the walls",
-    )
+    if for_walls:
+        await _handle_press(
+            {"key": _WALL_GROUP, "modifiers": ["ctrl"], "own_group": True, "opens_menu": True},
+            "Keep the builders of the walls",
+        )
     ledger.selected_unit, ledger.group_selected = None, True
     log.info("builders_boxed", seen=len(group), selected=crew, wanted=count, job=kind)
     return len(group) if crew is None else min(crew, count)

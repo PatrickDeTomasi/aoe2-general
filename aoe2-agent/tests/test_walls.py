@@ -210,6 +210,7 @@ def test_a_corner_that_was_not_seen_is_tried_again_and_missing_ones_come_first(
     monkeypatch.setattr(ex, "execute_action", act)
     monkeypatch.setattr(ex, "_site", lambda: View((1, 1)))
     monkeypatch.setattr(ex, "_select_wall_builders", builders)
+    monkeypatch.setattr(ex, "_wall_crew_at_work", lambda: builders())
     monkeypatch.setattr(ex, "_view_of_corner", view)
     monkeypatch.setattr(ex, "_draw_wall", nothing)
     ex.set_preview_capture_fn(nothing)
@@ -464,3 +465,35 @@ def test_the_wall_crew_grows_with_the_town():
         ex.current_ledger().villagers = villagers
         sizes.append(ex._wall_crew())
     assert sizes == [3, 4, 5, 6]
+
+
+def test_farmers_stay_while_the_food_for_the_castle_age_is_saved(monkeypatch):
+    ledger = ex.current_ledger()
+    order = []
+    for age, food in (("Feudal Age", 600), ("Feudal Age", 850), ("Castle Age", 600)):
+        ledger.current_age, ledger.resources = age, {"food": food, "wood": 100}
+        order.append(ex._builders_from()[0])
+    assert order == ["wood", "food", "food"]
+
+
+def test_the_crew_of_the_last_ring_draws_the_next(monkeypatch):
+    now, alive, pressed = [500.0], [4], []
+
+    async def group():
+        pressed.append("group")
+
+    async def trim(most):
+        return min(alive[0], most)
+
+    monkeypatch.setattr(ex, "_now", lambda: now[0])
+    monkeypatch.setattr(ex, "_select_wall_group", group)
+    monkeypatch.setattr(ex, "_trim_selection", trim)
+    ex.set_preview_capture_fn(group)
+    try:
+        assert _run(ex._wall_crew_at_work()) == 0 and not pressed  # No ring yet.
+        ex.current_ledger().walls_begun_at = 450.0
+        assert _run(ex._wall_crew_at_work()) == 4
+        now[0] = 600.0
+        assert _run(ex._wall_crew_at_work()) == 0
+    finally:
+        ex.set_preview_capture_fn(None)

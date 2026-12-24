@@ -169,3 +169,27 @@ def test_idle_wood_is_traded_for_food_before_the_first_raid():
     bought = _trade(**feudal, food=100, wood=300, gold=420)
     assert (bought.selling, bought.kind) == (False, "food")
     assert _trade(**feudal, food=100, wood=300, gold=40) is None
+
+
+_WAITS = PolicyState(
+    age="Feudal Age", food=941, wood=322, gold=190, stone=90, population=37, population_cap=50,
+    villagers=32, buildings_seen=frozenset({"market", "blacksmith", "farm"}),
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "trade"),
+    [
+        # Ten gold short for a whole minute, until the raid came (match twelve).
+        ({}, Trade(selling=True, kind="wood", lots=1, gold=10)),
+        ({"gold": 120}, Trade(selling=True, kind="wood", lots=2, gold=80)),
+        ({"wood": 60}, Trade(selling=True, kind="food", lots=1, gold=10)),
+        ({"food": 720, "gold": 400}, Trade(selling=False, kind="food", lots=1, gold=200)),
+        ({"food": 720}, None),  # Both lack.
+        ({"gold": 200}, None),  # The age can be paid.
+        ({"buildings_seen": frozenset({"market"})}, None),
+        ({"pending_actions": frozenset({"advance_to_castle"})}, None),
+    ],
+)
+def test_the_last_gold_for_the_next_age_comes_from_the_market(change, trade):
+    assert trade_wanted(replace(_WAITS, **change)) == trade

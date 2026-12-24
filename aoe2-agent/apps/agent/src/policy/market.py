@@ -94,6 +94,41 @@ def kept_stock(state: PolicyState) -> dict[Resource, int]:
     return kept
 
 
+# What a hundred surely brings, and costs, for the last bit of an age's price.
+_SURELY_RECEIVED = 55
+_SURELY_ASKED = 160
+
+
+def _last_of_the_age(state: PolicyState) -> Trade | None:
+    """The trade that pays the next age now, when food or gold is all but there.
+
+    With both buildings standing 941 food and 190 gold waited beside 322 wood from 20:20,
+    ten gold short, until the raid of 21:20 took the food for soldiers (match twelve).
+    """
+    age_up = AGE_UPS.get(state.age)
+    if (
+        not state.age_known
+        or age_up is None
+        or len(state.buildings_seen & age_up.buildings) < age_up.buildings_needed
+        or age_up.action_id in state.pending_actions | state.age_up_paid
+    ):
+        return None
+    price = dict(state.civilization.cost_of(BY_ID[age_up.action_id]))
+    food = state.banked("food") - price.get("food", 0)
+    gold = state.banked("gold") - price.get("gold", 0)
+    if food >= 0 > gold:
+        lots = -(gold // _SURELY_RECEIVED)
+        spare: dict[Traded, int] = {"wood": state.banked("wood"), "stone": state.banked("stone"), "food": food}
+        for kind, amount in spare.items():
+            if amount >= lots * LOT:
+                return Trade(selling=True, kind=kind, lots=lots, gold=-gold)
+    if gold >= 0 > food:
+        lots = -(food // LOT)
+        if gold >= lots * _SURELY_ASKED:
+            return Trade(selling=False, kind="food", lots=lots, gold=gold)
+    return None
+
+
 def trade_wanted(state: PolicyState) -> Trade | None:
     """The trade that helps now, or None."""
     if (
@@ -103,6 +138,8 @@ def trade_wanted(state: PolicyState) -> Trade | None:
         or TRADE in state.suppressed_actions
     ):
         return None
+    if last := _last_of_the_age(state):
+        return last
     wanted, kept = wanted_stock(state), kept_stock(state)
     lacks = {kind: wanted[kind] - state.banked(kind) for kind in wanted}
     over = {kind: state.banked(kind) - kept[kind] for kind in kept}
