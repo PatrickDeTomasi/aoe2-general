@@ -24,6 +24,10 @@ _WINDOW: Final = 15.0
 # (38 -> 30, seen in two games).
 _VILLAGERS_LOST = 3
 _LEAST_STEPS = 2
+# So many are enough while an enemy stands near: three horsemen killed eleven of 25 in two
+# minutes, and three were dead before anybody was told (24 December).
+_LOST_TO_A_NEIGHBOUR = 2
+_NEIGHBOUR_SECONDS = 10.0
 _PEOPLE_LOST = 3
 # Longer than this after the army was sent out, dead soldiers died at home.
 _ARMY_AWAY_SECONDS = 180.0
@@ -88,6 +92,8 @@ class BaseWatch:
     seen_in_base: float = -1e9
     # The same for a troop, large enough to be one on the minimap.
     troop_in_base: float = -1e9
+    # When any enemy colour, a lone rider too, last showed near the base.
+    near_seen: float = -1e9
 
     def note_counts(self, now: float, villagers: int | None, people: int | None) -> None:
         if villagers is not None:
@@ -126,12 +132,15 @@ class BaseWatch:
         was once a misread count, and called an attack home."""
         lost = self.villagers.lost(now)
         confirmed = len(self.people.readings) < 3 or self.people.lost(now) * 2 >= lost
-        return lost >= _VILLAGERS_LOST and confirmed
+        near = now - self.near_seen <= _NEIGHBOUR_SECONDS
+        return lost >= (_LOST_TO_A_NEIGHBOUR if near else _VILLAGERS_LOST) and confirmed
 
     def look(
         self, now: float, groups: tuple[PlayerGroup, ...], army_sent_at: float | None
     ) -> bool:
         """Whether the base is attacked now, or was a moment ago."""
+        if near_base(groups) is not None:
+            self.near_seen = now
         if reason := self._sign(now, groups, army_sent_at):
             self.signed_time, self.reason = now, reason
         return self.active(now)

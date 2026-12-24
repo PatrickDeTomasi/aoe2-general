@@ -181,7 +181,9 @@ def opening_allocation(state: PolicyState) -> Allocation:
             most = min(most, _FARMERS_WHILE_PLENTY)
     if state.age == "Feudal Age":
         gold = 0 if town < _THEN_ON_WOOD else _miners(state)
-        food = min(most, max(town - gold - _FEUDAL_ON_WOOD, farms, 0), town - gold)
+        food = min(
+            most, max(town - gold - _FEUDAL_ON_WOOD, farms, 0), town - gold - _least_on_wood(state)
+        )
         wood = town - gold - food
         return Allocation(targets={"food": food, "wood": wood, "gold": gold, "stone": 0})
     food = min(town, _ON_SHEEP) + min(max(town - _ON_SHEEP - _THEN_ON_WOOD, 0), _FEEDING_LATER)
@@ -198,6 +200,19 @@ def opening_allocation(state: PolicyState) -> Allocation:
         "food": food, "wood": town - food - gold, "gold": gold, "stone": 0
     }
     return Allocation(targets=targets)
+
+
+def _least_on_wood(state: PolicyState) -> int:
+    """Villagers kept on wood in the Feudal Age while the bank has none. After a raid 11
+    farmed, 6 mined and 1 cut wood for three minutes: nothing could be built or replanted
+    (24 December)."""
+    town = state.villagers or 0
+    if town < _THEN_ON_WOOD or state.wood >= _WOOD_FOR_THE_NEXT:
+        return 0
+    return min(town // 3, _FEUDAL_ON_WOOD)
+
+
+_WOOD_FOR_THE_NEXT = 100
 
 
 def _wood_holds_the_age(state: PolicyState) -> bool:
@@ -709,6 +724,9 @@ def _mill_from(state: PolicyState) -> int:
 def _lacking(state: PolicyState) -> ResourceKind:
     """Which resource is short of villagers: food before gold, and wood gets the rest."""
     wanted, jobs = opening_allocation(state).targets, state.villager_jobs
+    least = _least_on_wood(state) if state.age == "Feudal Age" else 0
+    if "wood" in jobs and jobs["wood"] * 2 < least:
+        return "wood"
     short = (kind for kind in ("food", "gold") if jobs.get(kind, 0) < wanted[kind])
     return next(short, "wood")
 

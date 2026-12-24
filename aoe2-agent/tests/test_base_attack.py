@@ -138,6 +138,14 @@ def test_a_misread_villager_count_raises_none():
     assert not watch.villagers_dying(5.0)
 
 
+def test_two_dead_are_enough_while_an_enemy_stands_near():
+    readings = [25, 25, 24, 23, 23]
+    assert not _watch(readings).look(100, (_BASE,), army_sent_at=None)
+    watch = _watch(readings)
+    assert watch.look(100, (_BASE, _TROOP), army_sent_at=None)
+    assert watch.reason == "2 villagers lost"
+
+
 def test_soldiers_lost_far_away_raise_none():
     fewer = [80, 80, 79, 78, 77, 76]
     watch = _watch([50] * 6, fewer)
@@ -319,6 +327,14 @@ def test_a_troop_in_a_base_without_soldiers_rings_the_bell_at_once(ledger):
     assert eligible(BY_ID[DEFEND_BASE], state)  # Not after 8 s.
     ledger.villagers = 30  # Six soldiers at the Town Center: the others work on behind them.
     assert not executor.ledger_policy_state(ledger).bell_wanted
+
+
+def test_the_bell_rings_in_the_dark_age_only_once_villagers_die(ledger):
+    ledger.current_age, ledger.population, ledger.villagers = "Dark Age", (26, 35), 25
+    _attacked_by(ledger, _TROOP)
+    assert not executor.ledger_policy_state(ledger).bell_wanted
+    _dying(ledger)
+    assert executor.ledger_policy_state(ledger).bell_wanted
 
 
 def test_a_bell_nobody_heard_is_rung_again(ledger):

@@ -16,6 +16,7 @@ from gameplay_agent.policy.allocation import for_state, next_kind
 from gameplay_agent.policy.candidates import feasible_candidates
 from gameplay_agent.policy.gather import GatherPoints
 from gameplay_agent.policy.opening import (
+    _lacking,
     first_house,
     opening_allocation,
     opening_errand,
@@ -60,10 +61,10 @@ def test_the_executor_agrees(ledger):
 
 
 @pytest.mark.parametrize("age", ["Dark Age", "Feudal Age"])
-def test_the_bell_works_with_the_first_town_center(ledger, monkeypatch, age):
+def test_the_bell_rings_for_the_dying_in_every_age(ledger, monkeypatch, age):
     ledger.current_age, ledger.age_known = age, True
     monkeypatch.setattr(type(ledger.base_watch), "villagers_dying", lambda *_: True)
-    assert ex._bell_wanted(ledger, ex._now()) is (age == "Feudal Age")
+    assert ex._bell_wanted(ledger, ex._now())
 
 
 def test_the_bell_ends_under_attack(ledger):
@@ -768,3 +769,14 @@ def test_the_price_of_the_castle_age_is_not_sold():
     town = _state(age="Feudal Age", food=940, gold=280, wood=40)
     kept = kept_stock(town)
     assert kept["food"] == 800 and kept["gold"] == 200
+
+
+def test_after_a_raid_wood_gets_its_share_before_farms_and_gold():
+    raided = _state(**{
+        **_FEUDAL, "villagers": 18, "wood": 25, "gold": 37, "food": 190,
+        "building_counts": {"farm": 12}, "villager_jobs": {"food": 11, "wood": 1, "gold": 6},
+    })
+    assert opening_allocation(raided).targets["wood"] >= 5
+    assert _lacking(raided) == "wood"
+    rich = replace(raided, wood=300)
+    assert _lacking(rich) != "wood" or opening_allocation(rich).targets["food"] <= 11

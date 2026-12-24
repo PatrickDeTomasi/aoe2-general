@@ -1359,8 +1359,9 @@ def _bell_wanted(ledger: ActionLedger, now: float) -> bool:
     """Whether villagers are dying whom the Town Center can take in, or are about to: a
     troop attacks the base and there are few soldiers.
 
-    Not in the Dark Age, and never for a lone enemy: one spearman once had the bell
-    rung and the whole economy stopped.
+    Never for a lone enemy: one spearman once had the bell rung and the whole economy
+    stopped. In the Dark Age only once villagers die: horsemen killed eleven of 25 while
+    the bell waited for the Feudal Age (24 December).
     """
     if _bell_unheard(ledger, now):
         return True
@@ -1371,7 +1372,7 @@ def _bell_wanted(ledger: ActionLedger, now: float) -> bool:
         ledger.bell_rung_at is None
         and rested
         and ledger.age_known
-        and ledger.current_age != "Dark Age"
+        and (dying or ledger.current_age != "Dark Age")
         and (
             # Two archers outside the walls once stopped the work of 28 (23 December).
             (dying and (not ledger.walls_drawn or ledger.base_watch.raided(now)) and (_few_soldiers(ledger) or not ledger.population_known or ledger.villagers is None))
@@ -7843,6 +7844,10 @@ async def _attack_move(point: tuple[int, int], capture: PreviewCapture) -> str |
     await _click_frame_point(point)
     log.info("attack_move_click", x=point[0], y=point[1])
     if await _grid_shows("stop", capture):
+        return None
+    # Soldiers who already stand at the place have nothing to stop. While the game still
+    # waits for a target it shows no Patrol button either.
+    if await _grid_shows("patrol", capture, 1):
         return None
     await _cancel_attack_move(capture)
     return "no Stop button after the minimap click"
