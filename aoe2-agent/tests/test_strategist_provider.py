@@ -195,7 +195,7 @@ def test_met_goals_are_replaced_after_a_minute(
 ) -> None:
     planned = _planned(provider)
     planned.period_seconds = 300.0
-    now = _seconds_from_now(strat_mod._LEAST_SECONDS)
+    now = _seconds_from_now(strat_mod._LEAST_SECONDS + 0.01)  # Room for float rounding.
     assert planned.should_run(age="Dark Age", goals_left=False, now=now)
     assert not planned.should_run(age="Dark Age", now=now)
 

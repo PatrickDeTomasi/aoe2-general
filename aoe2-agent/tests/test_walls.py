@@ -45,7 +45,8 @@ def test_stone_faces_the_enemy_while_it_lasts():
 
 
 def _state(**change):
-    facts = {"age": "Feudal Age", "age_known": True, "villagers": 26, "wood": 150, "stone": 200}
+    facts = {"age": "Feudal Age", "age_known": True, "villagers": 26, "wood": 150, "stone": 200,
+             "population": 30}
     return PolicyState(**{**facts, **change})
 
 
@@ -53,7 +54,7 @@ def test_the_ring_waits_for_stone_and_the_bell():
     assert walls_order(_state()) is not None
     for change in (
         {"age": "Dark Age"}, {"stone": 100}, {"wood": 30}, {"bell_rung": True},
-        {"villagers": 20}, 
+        {"villagers": 20}, {"population": 28},
     ):
         assert walls_order(_state(**change)) is None, change
     assert walls_order(_state(walls_drawn=1, stone=40)) is not None  # For its gaps.
@@ -262,10 +263,10 @@ def test_the_box_grows_over_hidden_cutters_but_not_over_farmers(monkeypatch):
 
 
 def test_villagers_are_ordered_before_the_first_ring():
-    town = {"population": 26, "population_cap": 35, "food": 400}
+    town = {"population": 30, "population_cap": 39, "food": 400}
     assert walls_order(_state(**town, pending_villagers=0)) is None
     assert walls_order(_state(**town, pending_villagers=2)) is not None
-    assert walls_order(_state(**{**town, "population_cap": 26}, pending_villagers=0)) is not None
+    assert walls_order(_state(**{**town, "population_cap": 30}, pending_villagers=0)) is not None
     assert walls_order(_state(**town, pending_villagers=0, walls_drawn=1)) is not None
 
 

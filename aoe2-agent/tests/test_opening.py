@@ -294,7 +294,7 @@ _FEUDAL = {
 
 def test_the_feudal_age_grows_and_makes_ready_for_the_castle_age():
     two = {"research_purchases": frozenset({"double_bit_axe", "horse_collar"})}
-    town = {**_FEUDAL, "population": 26, "building_counts": {"farm": 6, "lumber_camp": 1}}
+    town = {**_FEUDAL, "population": 28, "building_counts": {"farm": 6, "lumber_camp": 1}}
     assert _step(**{**town, "pending_villagers": 0}, food=60, wood=0) == "queue_villager"
     assert _guard_step(**{**town, "pending_villagers": 2}, food=150, wood=300) == "research_double_bit_axe"
     assert _guard_step(**town, **two, food=0, wood=400) == "build_archery_range"
@@ -314,6 +314,14 @@ def _guard_step(clock=None, **change):
     state = _state(**{**_TOWN, **change})
     order = opening_order(state, feasible_candidates(state), clock)
     return order.id if order else None
+
+
+def test_four_spearmen_come_first_in_the_feudal_age():
+    """Three raids from 14:20 met three spearmen, with 300 food in the bank (24 December)."""
+    town = {**_FEUDAL, "food": 200, "wood": 100, "pending_villagers": 2, "pending_population": 2}
+    assert _guard_step(**town, population=24) == "train_spearman"
+    assert _guard_step(**town, population=24, walls_drawn=1) == "train_spearman"
+    assert _guard_step(**town, population=28) != "train_spearman"
 
 
 def test_the_castle_age_comes_before_soldiers():
@@ -386,9 +394,9 @@ def test_the_archery_range_comes_before_spearmen():
         **_FEUDAL, "clock": 20 * 60, "gold": 300, "food": 60, "wood": 300, "pending_villagers": 1,
         "pending_population": 1, "population_cap": 60,
     }
-    assert _guard_step(**town, stone=0, population=27) == "build_archery_range"  # For the Castle Age.
+    assert _guard_step(**town, stone=0, population=29) == "build_archery_range"  # For the Castle Age.
     ready = {**town, "buildings_seen": town["buildings_seen"] | {"blacksmith", "market"}}
-    assert _guard_step(**ready, stone=0, population=27) == "build_archery_range"
+    assert _guard_step(**ready, stone=0, population=29) == "build_archery_range"
     assert _guard_step(**town, stone=0, population=29) == "build_archery_range"
     saving = _guard_step(**{**town, "wood": 120}, stone=0, population=29)
     assert saving not in {"train_spearman", "research_double_bit_axe", "build_farm"}

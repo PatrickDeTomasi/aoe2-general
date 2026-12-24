@@ -55,6 +55,11 @@ def farms_order(state: PolicyState) -> ActionCandidate | None:
     )
 
 
+# Twelve of 25 built the ring from 14:00 to 19:00, wood fell to nothing, and three raids met
+# three spearmen (match XX, 24 December).
+_GUARD_BEFORE_WALLS = 4
+
+
 def _town_center_would_wait(state: PolicyState) -> bool:
     """Whether villagers are to be ordered first: the ring takes 40 game seconds to draw,
     and the Town Center stood still meanwhile with 460 food in the bank (match NN)."""
@@ -87,6 +92,7 @@ def walls_order(state: PolicyState) -> ActionCandidate | None:
         or state.uncommitted("stone") < (_WALL_STONE if first else _PATCH_STONE)
         or state.uncommitted("wood") < _WALL_WOOD
         or (first and _town_center_would_wait(state))
+        or (first and state.age == "Feudal Age" and (state.military or 0) < _GUARD_BEFORE_WALLS)
         # Twelve built walls while nine fields lay empty and the food ran out (24 December).
         or farms_deserted(state)
     ):

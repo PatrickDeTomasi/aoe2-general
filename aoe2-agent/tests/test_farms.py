@@ -38,7 +38,7 @@ def test_farms_people_walk_over_are_filled_too():
 
 def test_deserted_farms_come_before_walls_and_new_farms():
     town = _state(
-        age="Feudal Age", age_known=True, villagers=25, population=25, population_cap=40,
+        age="Feudal Age", age_known=True, villagers=25, population=29, population_cap=40,
         stone=200, wood=200, food=60, farms_standing=11, villager_jobs={"food": 9, "wood": 12},
     )
     assert walls_order(town) is not None

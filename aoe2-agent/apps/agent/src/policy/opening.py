@@ -115,6 +115,7 @@ _ON_ORDER_WHILE_SAVING = 2
 # A tower takes 125, and the second Town Center of the Castle Age needs 100.
 _STONE_FOR_TOWER = 225
 _SOLDIERS_BEFORE_CASTLE = 24
+_FIRST_GUARD, _FIRST_GUARD_UP_TO = 4, 34
 _WOOD_FOR_RANGE_AND_SMITH = 325
 _ARMOR_FROM = 12
 # While the wood for the barracks is saved, farms wait once so many have food to gather.
@@ -560,6 +561,18 @@ def _feudal_steps(
         if state.uncommitted("wood") < _BARRACKS_PRICE + _CAMP_PRICE:
             steps = [s for s in steps if s not in _WAIT_FOR_BARRACKS | {"research_horse_collar"}]
         steps.insert(steps.index("build_house") + 1, "build_barracks")
+    if (
+        guard < _FIRST_GUARD
+        and not paid
+        and not ranged
+        and town < _FIRST_GUARD_UP_TO
+        and state.food < _CASTLE_FOOD_NEAR
+        and "barracks" in state.buildings_seen
+    ):
+        # In every plan, and before the ring: the first horsemen come at 14:20.
+        steps = [s for s in steps if s != "train_spearman"]
+        if on_order < _GUARD_ON_ORDER:
+            steps.insert(steps.index("build_house"), "train_spearman")
     if state.uncommitted("stone") < _STONE_FOR_TOWER or not state.walls_drawn:
         steps = [s for s in steps if s != "build_tower"]
     if _camp_due(state):
