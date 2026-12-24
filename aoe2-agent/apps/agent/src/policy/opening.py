@@ -257,7 +257,19 @@ def opening_order(
     else:
         late = clock is not None and clock >= _GUARD_BY_SECONDS
         steps = _feudal_steps(state, by_id, late=late)
+    if _too_many_for_gold(state):
+        steps = [step for step in steps if step != "assign_gold"]
     return next((by_id[step] for step in steps if step in by_id), None)
+
+
+def _too_many_for_gold(state: PolicyState) -> bool:
+    """Whether the idle ones, who all go at once, are far more than the mine wants: ten out
+    of food became eight miners for three places, and nobody farmed (24 December)."""
+    miners = state.villager_jobs.get("gold", 0) + (state.idle_count or 0)
+    return miners > opening_allocation(state).targets["gold"] + _MINERS_TOO_MANY
+
+
+_MINERS_TOO_MANY = 1
 
 
 def _to_gold(state: PolicyState, possible: Collection[str]) -> ActionCandidate | None:
@@ -579,7 +591,10 @@ def _feudal_steps(
         and not near
         and not _market_route(state)
         and state.gold >= _GOLD_FOR_ARCHERS
-        and state.villager_jobs.get("food", 0) >= _FARMERS_BEFORE_RANGE
+        and (
+            state.villager_jobs.get("food", 0) >= _FARMERS_BEFORE_RANGE
+            or state.gold >= _GOLD_UNSPENT
+        )
         and "barracks" in state.buildings_seen
         and _unpaid("archery_range", state)
     )
@@ -700,6 +715,7 @@ _RANGE_PRICE = 175
 _GOLD_FOR_ARCHERS, _ARCHER_GOLD = 120, 45
 _FARMERS_BEFORE_RANGE = 6
 _GUARD_BEHIND_WALLS = 14
+_GOLD_UNSPENT = 250
 _WOOD_FOR_THE_MARKET, _FOOD_WORTH_A_MARKET = 350, 150
 _WOOD_FOR_SPARE_ARCHERS = 250
 _WAIT_FOR_RANGE = _WAIT_FOR_BARRACKS | {

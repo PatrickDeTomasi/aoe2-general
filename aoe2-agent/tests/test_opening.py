@@ -360,6 +360,15 @@ def test_spare_wood_buys_a_market_when_food_is_missing_for_the_castle_age():
     assert _guard_step(**{**saving, "food": 700}, wood=360) != "build_market"
 
 
+def test_a_crowd_without_work_does_not_all_go_to_the_mine():
+    from gameplay_agent.policy.opening import _too_many_for_gold
+
+    town = {**_TOWN, **_FEUDAL, "idle_present": True}
+    jobs = {"food": 3, "wood": 10, "gold": 1, "stone": 0}
+    assert _too_many_for_gold(_state(**{**town, "villager_jobs": jobs, "idle_count": 10}))
+    assert not _too_many_for_gold(_state(**{**town, "villager_jobs": jobs, "idle_count": 2}))
+
+
 def test_the_castle_age_comes_before_soldiers():
     """28 soldiers of the Feudal Age lost to the first raid, and had cost that age."""
     rich = {

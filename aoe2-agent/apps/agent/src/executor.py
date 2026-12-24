@@ -5877,7 +5877,7 @@ async def _select_worker(
     names each one's work before it gets an order. After a miss another one is tried.
     """
     ledger = current_ledger()
-    failure, missed = "", None
+    failure, missed, wrong_job = "", None, False
     back: tuple[int, int] | None = None
     for turn in range(_WORKERS_TO_TRY):
         if turn and not await _spatial_refresh():
@@ -5885,7 +5885,11 @@ async def _select_worker(
         worker = _verified_villager_target(job=origin, skip=missed)
         if worker is None and back is None:
             worker = _verified_villager_target(job=IDLE, skip=missed)
-        if worker is None and turn == 0:
+        if (worker is None and turn == 0) or (
+            turn == _WORKERS_TO_TRY - 1 and wrong_job and back is None
+        ):
+            # Taken for a miner, a cutter by the Town Center was clicked again and again,
+            # and eight stayed on 700 unspent gold (24 December).
             worker, back = await _worker_at_the_camp(origin)
         if worker is None:
             failure = failure or f"no {origin} worker a click can reach in view"
@@ -5910,6 +5914,7 @@ async def _select_worker(
             failure = rejection
         elif ledger.selected_job != origin:
             failure = f"selected villager works {ledger.selected_job}, not {origin}"
+            wrong_job = True
         else:
             return center, back
         log.info("worker_missed", kind=origin, turn=turn + 1, reason=failure)
@@ -5928,8 +5933,9 @@ def _rest_reassigning(kind: ResourceKind, reason: str) -> None:
 # How long a move of workers rests after none of them could be found, and at most.
 _REASSIGN_RETRY_SECONDS = 20.0
 _REASSIGN_LONGEST_REST = 160.0
-# Villagers to click for one move: a click misses one that walks.
-_WORKERS_TO_TRY = 2
+# Villagers to click for one move: a click misses one that walks. The last is looked for at
+# the mine or forest itself when those in view did other work.
+_WORKERS_TO_TRY = 3
 # Forests or mines to look for the workers at, the nearest first.
 _CAMPS_TO_LOOK_AT = 2
 
