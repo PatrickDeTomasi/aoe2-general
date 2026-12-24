@@ -867,3 +867,15 @@ def test_without_the_ring_the_town_grows_on(monkeypatch):
     steps = _feudal_steps(state, {})
     assert steps[:2] == ["advance_to_castle", "queue_villager"]
     assert "queue_villager" not in _feudal_steps(replace(state, villagers=41), {})
+
+
+def test_miners_nobody_needs_go_where_most_are_missing():
+    """940 gold lay there while the archery range waited for wood (24 December)."""
+    rich = _state(
+        age="Feudal Age", villagers=32, population=43, population_cap=60, food=220, wood=75,
+        gold=670, stone=0, walls_drawn=1, buildings_seen=frozenset({"barracks"}),
+        villager_jobs={"food": 14, "wood": 6, "gold": 6},
+    )
+    assert _feudal_steps(rich, {})[1] == "reassign_to_wood"
+    few = replace(rich, gold=100, villager_jobs={"food": 14, "wood": 12, "gold": 3})
+    assert "reassign_to_wood" not in _feudal_steps(few, {})[:3]
