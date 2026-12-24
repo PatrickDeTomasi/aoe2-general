@@ -210,13 +210,14 @@ def test_the_game_window_is_looked_for_once(monkeypatch):
 
 def test_an_action_s_time_is_split_by_what_it_waited_for():
     async def wait():
-        time.sleep(0.03)
+        time.sleep(0.06)
         return True
 
     action_clock.start()
     assert _run(action_clock.timed("panel", wait)())
     spent = action_clock.breakdown()
-    assert spent["panel"] >= 25 and set(spent) == {"panel", "other"}
+    # The clock of Windows ticks every 16 ms.
+    assert spent["panel"] >= 40 and set(spent) == {"panel", "other"}
     action_clock.start()
     assert "panel" not in action_clock.breakdown()
 
