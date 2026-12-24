@@ -607,7 +607,7 @@ def test_far_sheep_go_to_the_foot_of_the_town_center(monkeypatch, ledger, panel,
     left = [c[:2] for c in clicks if c[2] == "left"]
     orders = [c[:2] for c in clicks if c[2] != "left"]
     assert len(left) == 1 and abs(left[0][0] - 1500) <= 15
-    assert len(orders) == sent and all(600 < y < 670 and 810 < x < 960 for x, y in orders)
+    assert len(orders) == sent and all(650 < y < 720 and 810 < x < 960 for x, y in orders)
     assert "herd_sheep" in ex.ledger_policy_state().suppressed_actions
 
 

@@ -135,7 +135,7 @@ def test_villagers_for_sheep_out_of_view_never_go_to_wood(
         assert not base.clicks()
     else:  # The old point is taken back to the foot of the Town Center.
         ((x, y),) = base.clicks()
-        assert 810 < x < 960 and 600 < y < 670
+        assert 810 < x < 960 and 650 < y < 720  # Below the building, not on it.
 
 
 def test_a_forest_out_of_view_is_found_by_the_minimap(fake_pyautogui, monkeypatch):  # noqa: F811
