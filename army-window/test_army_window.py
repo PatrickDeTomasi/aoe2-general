@@ -151,3 +151,12 @@ def test_the_window_steps_aside_and_comes_back():
     for wanted in (False, True, True, False, False):
         Window._step_aside(window, wanted)
     assert moves == ["+5760+60", "+1454+60"] and window.aside is None
+
+
+def test_the_first_start_after_installing_needs_no_logs_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(army_window, "AGENT", tmp_path / "agent")
+    monkeypatch.setattr(army_window, "RUNNING", tmp_path / "running.json")
+    monkeypatch.setattr(army_window.subprocess, "Popen", lambda *a, **k: SimpleNamespace(poll=lambda: None))
+    army = army_window.Army(practice=False)
+    assert army.start() is None
+    assert army.log.exists()

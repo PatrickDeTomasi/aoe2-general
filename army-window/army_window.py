@@ -117,6 +117,7 @@ class Army:
         else:
             command = [str(AGENT / ".venv" / "Scripts" / "python.exe"), "-m", "gameplay_agent.main", "--window"]
         self.started_at = time.time()
+        self.log.parent.mkdir(parents=True, exist_ok=True)  # A fresh install has no logs folder yet.
         with self.log.open("w", encoding="utf-8") as out:
             self.process = subprocess.Popen(
                 command, cwd=HERE if self.practice else AGENT, env=env, stdin=subprocess.PIPE,
