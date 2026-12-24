@@ -6450,17 +6450,38 @@ def _seen_working(kind: VillagerJob) -> list[tuple[float, float]]:
     ]
 
 
+_CREW_SPREAD = 450  # Pixels from the first to the farthest: a wider box takes in half the town.
+
+
+def _crew_box(spots: Sequence[tuple[float, float]]) -> Rect:
+    half_x, half_y = _BOX_HALF
+    return Rect(
+        min(x for x, _ in spots) - half_x, min(y for _, y in spots) - half_y,
+        max(x for x, _ in spots) + half_x, max(y for _, y in spots) + half_y,
+    )
+
+
 async def _box_builders(
     spots: list[tuple[float, float]], kind: VillagerJob, count: int | None = None
 ) -> int:
     count = count or _WALL_BUILDERS
+    people = [e.center for e in snapshot_entities(_detected_entities) if e.class_name == "villager"]
+
+    def surplus(near: list[tuple[float, float]]) -> int:
+        # A box takes everybody in it: twelve instead of eight, as a crowd without work
+        # stood among the farmers (24 December).
+        return max(sum(map(_crew_box(near).contains, people)) - count, 0)
+
+    def spread(near: list[tuple[float, float]]) -> float:
+        return max(math.dist(near[0], s) for s in near)
+
+    nearest = [sorted(spots, key=lambda s: math.dist(s, one)) for one in spots]
     group = min(
-        (sorted(spots, key=lambda s: math.dist(s, one))[:count] for one in spots),
-        key=lambda near: max(math.dist(near[0], s) for s in near),
+        (near[:size] for near in nearest for size in {min(count, len(near)), min(_WALL_MENDERS, len(near))}),
+        key=lambda near: (surplus(near), spread(near) > _CREW_SPREAD, -len(near), spread(near)),
     )
-    half_x, half_y = _BOX_HALF
-    left, right = min(x for x, _ in group) - half_x, max(x for x, _ in group) + half_x
-    top, bottom = min(y for _, y in group) - half_y, max(y for _, y in group) + half_y
+    around = _crew_box(group)
+    left, top, right, bottom = around.x0, around.y0, around.x1, around.y1
     if len(group) < count and kind == "wood":
         # On the open fields it took eighteen for eight, and nobody farmed for a game
         # minute (match TT). Trees hide cutters from the detector but not from a box: of 15 three were seen,

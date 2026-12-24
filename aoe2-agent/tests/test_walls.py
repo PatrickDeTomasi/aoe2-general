@@ -127,6 +127,26 @@ def test_the_builders_are_boxed_where_they_stand_closest(monkeypatch, fake_pyaut
     assert ex._several_selected()
 
 
+def test_the_box_leaves_a_crowd_without_work_alone(monkeypatch, fake_pyautogui):  # noqa: F811
+    monkeypatch.setattr(ex, "get_game_window_rect", lambda: (0, 0, 1920, 1080))
+    farmers = [(300, 400), (340, 400), (380, 400), (1000, 300), (1060, 300), (1120, 300)]
+    crowd = [(320 + 5 * i, 410) for i in range(6)]
+    entities = [
+        {"id": f"v{i}", "class": "villager", "center": (x, y), "confidence": 0.9,
+         "bbox": (x - 12, y - 25, x + 12, y + 25)}
+        for i, (x, y) in enumerate([*farmers, *crowd])
+    ]
+    monkeypatch.setattr(ex, "_detected_entities", entities)
+    boxes = []
+
+    async def drag(start, end):
+        boxes.append((start, end))
+
+    monkeypatch.setattr(ex, "_drag_mouse", drag)
+    assert _run(ex._box_builders(farmers, "food", 4)) == 3
+    assert boxes[0][0][0] == 970
+
+
 def test_the_scoreboard_tells_the_civilization_the_start_missed(monkeypatch):
     from types import SimpleNamespace
 
