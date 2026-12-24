@@ -573,6 +573,30 @@ def _feudal_steps(
         steps = [s for s in steps if s != "train_spearman"]
         if on_order < _GUARD_ON_ORDER:
             steps.insert(steps.index("build_house"), "train_spearman")
+    range_first = (
+        guard >= _FIRST_GUARD
+        and not paid
+        and not near
+        and not _market_route(state)
+        and state.gold >= _GOLD_FOR_ARCHERS
+        and state.villager_jobs.get("food", 0) >= _FARMERS_BEFORE_RANGE
+        and "barracks" in state.buildings_seen
+        and _unpaid("archery_range", state)
+    )
+    if range_first:
+        # 220 to 360 gold lay there from 18:00 while farms and a mining camp took the wood,
+        # and the raid of 21:30 met nobody who shoots (match ZZ, 24 December).
+        if state.uncommitted("wood") < _RANGE_PRICE:
+            steps = [s for s in steps if s not in _WAIT_FOR_RANGE]
+        steps = [s for s in steps if s != "build_archery_range"]
+        steps.insert(steps.index("build_house") + 1, "build_archery_range")
+    archers_first = False
+    if ranged and not armed and not near and guard < _GUARD_BEHIND_WALLS and on_order < _GUARD_ON_ORDER:
+        archers = archers_first = state.uncommitted("gold") >= _castle_price(state, "gold") + _ARCHER_GOLD
+        shooters = ["train_archer", "train_skirmisher"] if archers else ["train_skirmisher"]
+        steps = [s for s in steps if s not in shooters]
+        at = steps.index("build_house") + 1
+        steps[at:at] = shooters
     if state.uncommitted("stone") < _STONE_FOR_TOWER or not state.walls_drawn:
         steps = [s for s in steps if s != "build_tower"]
     if _camp_due(state):
@@ -608,6 +632,8 @@ def _feudal_steps(
             s for s in steps
             if s not in _WAIT_FOR_THE_AGE or (both and s == "build_lumber_camp")
         ]
+    if range_first or archers_first:  # Archers eat nothing: the farms wait this once, also with little food.
+        return steps
     return [*_against_hunger(state, lacking), *steps]
 
 
@@ -650,6 +676,13 @@ _WAIT_FOR_THE_AGE = frozenset({
 })
 _CAMP_PRICE = 100
 _BARRACKS_PRICE = 175
+_RANGE_PRICE = 175
+_GOLD_FOR_ARCHERS, _ARCHER_GOLD = 120, 45
+_FARMERS_BEFORE_RANGE = 6
+_GUARD_BEHIND_WALLS = 14
+_WAIT_FOR_RANGE = _WAIT_FOR_BARRACKS | {
+    "build_mining_camp", "build_lumber_camp", "research_horse_collar", "build_tower",
+}
 _WAIT_FOR_CAMP = _WAIT_FOR_BARRACKS | {
     "build_barracks", "build_archery_range", "research_horse_collar"
 }

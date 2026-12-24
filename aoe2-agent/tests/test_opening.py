@@ -324,6 +324,20 @@ def test_four_spearmen_come_first_in_the_feudal_age():
     assert _guard_step(**town, population=28) != "train_spearman"
 
 
+def test_gold_in_the_bank_calls_for_the_archery_range_before_farms():
+    """360 gold lay unused behind walls when both enemies' archers came (24 December)."""
+    town = {
+        **_FEUDAL, "villagers": 30, "population": 36, "population_cap": 50, "food": 90, "gold": 270,
+        "walls_drawn": 1, "stone": 0, "pending_villagers": 2, "pending_population": 2,
+        "villager_jobs": {"food": 8, "wood": 9, "gold": 5, "stone": 0},
+    }
+    assert _guard_step(**town, wood=120) not in {"build_farm", "build_mining_camp"}
+    assert _guard_step(**town, wood=180) == "build_archery_range"
+    ranged = {**town, "buildings_seen": town["buildings_seen"] | {"archery_range"}}
+    assert _guard_step(**ranged, wood=60) == "train_archer"
+    assert _guard_step(**{**ranged, "gold": 200}, wood=60) == "train_skirmisher"
+
+
 def test_the_castle_age_comes_before_soldiers():
     """28 soldiers of the Feudal Age lost to the first raid, and had cost that age."""
     rich = {
