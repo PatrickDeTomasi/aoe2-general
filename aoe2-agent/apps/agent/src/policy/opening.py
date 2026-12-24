@@ -21,7 +21,7 @@ from ..home_food import FREE_FOOD
 from .allocation import Allocation
 from .candidates import SOLDIERS_BEFORE_SECOND_RANGE, ActionCandidate, too_few_farmers
 from .catalog import BY_ID, FEUDAL_BUILDINGS
-from .crowd import idle_to
+from .crowd import farms_deserted, idle_to
 from .gather import gather_points_due
 
 if TYPE_CHECKING:
@@ -543,6 +543,8 @@ def _feudal_steps(
     steps += ["build_market", *_moves(state, lacking)]
     if growing:
         steps.append("queue_villager")
+    if farms_deserted(state):
+        steps = [s for s in steps if s != "build_farm"]
     if state.uncommitted("stone") < _STONE_FOR_TOWER or not state.walls_drawn:
         steps = [s for s in steps if s != "build_tower"]
     if _camp_due(state):
@@ -592,6 +594,8 @@ def _against_hunger(state: PolicyState, lacking: ResourceKind) -> list[str]:
     the bank for three minutes (23 December)."""
     short = opening_allocation(state).targets["food"] - state.villager_jobs.get("food", 0)
     if lacking != "food" or short < _HUNGRY_LACKS or state.uncommitted("food") >= _HUNGRY_FEUDAL:
+        return []
+    if farms_deserted(state):
         return []
     return [*(["build_mill"] if "mill" in state.used_up else []), "build_farm"]
 

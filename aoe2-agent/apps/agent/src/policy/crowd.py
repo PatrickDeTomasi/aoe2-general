@@ -67,6 +67,14 @@ def _town_center_would_wait(state: PolicyState) -> bool:
     )
 
 
+def farms_deserted(state: PolicyState) -> bool:
+    """Whether many farms stand without a farmer: they want people, not more farms."""
+    return state.farms_standing - state.villager_jobs.get("food", 0) >= _DESERTED
+
+
+_DESERTED = 4
+
+
 def walls_order(state: PolicyState) -> ActionCandidate | None:
     """The ring of walls, once the Feudal Age allows stone; later a look for holes in it."""
     first = state.walls_drawn == 0
@@ -79,6 +87,8 @@ def walls_order(state: PolicyState) -> ActionCandidate | None:
         or state.uncommitted("stone") < (_WALL_STONE if first else _PATCH_STONE)
         or state.uncommitted("wood") < _WALL_WOOD
         or (first and _town_center_would_wait(state))
+        # Twelve built walls while nine fields lay empty and the food ran out (24 December).
+        or farms_deserted(state)
     ):
         return None
     return ActionCandidate(

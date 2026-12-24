@@ -135,6 +135,10 @@ class BaseWatch:
         near = now - self.near_seen <= _NEIGHBOUR_SECONDS
         return lost >= (_LOST_TO_A_NEIGHBOUR if near else _VILLAGERS_LOST) and confirmed
 
+    def many_dying(self, now: float) -> bool:
+        """Whether so many villagers died within seconds that no wall can be closed."""
+        return self.villagers_dying(now) and self.villagers.lost(now) >= _VILLAGERS_LOST
+
     def look(
         self, now: float, groups: tuple[PlayerGroup, ...], army_sent_at: float | None
     ) -> bool:

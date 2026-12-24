@@ -1,12 +1,15 @@
 """Farms that stand empty get the idle villagers, and refused ground asks for a mill."""
 
 
+from dataclasses import replace
+
 import pytest
 from gameplay_agent import executor as ex
 from gameplay_agent.farms import FarmWatch, empty_farms
 from gameplay_agent.ground_watch import GroundWatch
-from gameplay_agent.policy.crowd import farms_order
+from gameplay_agent.policy.crowd import farms_order, walls_order
 from gameplay_agent.policy.gather import GatherPoints, gather_points_due
+from gameplay_agent.policy.opening import _feudal_steps
 
 from tests.test_executor import _run, clock, fake_pyautogui  # noqa: F401
 from tests.test_idle_crowd import _Match
@@ -26,6 +29,22 @@ _FARMER = _entity("v", "villager", 400, 300, (12, 20))
 
 def test_a_farm_with_a_farmer_is_not_empty():
     assert [f.id for f in empty_farms([*_FARMS, _FARMER], 1)] == ["farm1", "farm2"]
+
+
+def test_farms_people_walk_over_are_filled_too():
+    crossing = [_entity(f"v{i}", "villager", 400 + 300 * i, 300, (12, 20)) for i in range(3)]
+    assert len(empty_farms([*_FARMS, *crossing], 1)) == 2
+
+
+def test_deserted_farms_come_before_walls_and_new_farms():
+    town = _state(
+        age="Feudal Age", age_known=True, villagers=25, population=25, population_cap=40,
+        stone=200, wood=200, food=60, farms_standing=11, villager_jobs={"food": 9, "wood": 12},
+    )
+    assert walls_order(town) is not None
+    assert walls_order(replace(town, villager_jobs={"food": 1, "wood": 11})) is None
+    hungry = replace(town, villager_jobs={"food": 1, "wood": 11}, walls_drawn=1)
+    assert "build_farm" not in _feudal_steps(hungry, ())
 
 
 def test_farmers_on_their_way_home_keep_their_farms():

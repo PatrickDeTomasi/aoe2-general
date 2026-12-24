@@ -30,7 +30,9 @@ def empty_farms(entities: Sequence[object], farmers: int | None) -> list[EntityS
     """The farms in view nobody works, the surest first.
 
     A farmer carrying food home leaves the field for a moment. So no more are returned
-    than there are farms in view beyond the farmers the HUD counts.
+    than there are farms in view beyond the farmers the HUD counts. As many are returned
+    also when people stand on them: after the bell ten crossed the fields, two of nine
+    empty farms looked empty, and the town starved (24 December).
     """
     if farmers is None:
         return []
@@ -43,9 +45,10 @@ def empty_farms(entities: Sequence[object], farmers: int | None) -> list[EntityS
         for e in scene
         if e.class_name == "villager" and e.bbox and e.confidence >= _SURE_VILLAGER
     ]
-    empty = [farm for farm in farms if not any(_on_field(farm, spot) for spot in feet)]
     spare = max(len(farms) - farmers, 0)
-    return sorted(empty, key=lambda farm: -farm.confidence)[:spare]
+    return sorted(
+        farms, key=lambda farm: (any(_on_field(farm, spot) for spot in feet), -farm.confidence)
+    )[:spare]
 
 
 def _on_field(farm: EntitySnapshot, spot: tuple[float, float]) -> bool:

@@ -337,6 +337,12 @@ def test_the_bell_rings_in_the_dark_age_only_once_villagers_die(ledger):
     assert executor.ledger_policy_state(ledger).bell_wanted
 
 
+def test_the_bell_rings_behind_walls_that_are_only_drawn(ledger):
+    ledger.population, ledger.villagers, ledger.walls_drawn = (30, 45), 27, 1
+    _dying(ledger)
+    assert executor.ledger_policy_state(ledger).bell_wanted
+
+
 def test_a_bell_nobody_heard_is_rung_again(ledger):
     """Every second ring switched off a bell that was still on, and 7 villagers died."""
     now = time.monotonic()

@@ -1374,8 +1374,9 @@ def _bell_wanted(ledger: ActionLedger, now: float) -> bool:
         and ledger.age_known
         and (dying or ledger.current_age != "Dark Age")
         and (
-            # Two archers outside the walls once stopped the work of 28 (23 December).
-            (dying and (not ledger.walls_drawn or ledger.base_watch.raided(now)) and (_few_soldiers(ledger) or not ledger.population_known or ledger.villagers is None))
+            # Two archers outside the walls once stopped the work of 28 (23 December). But a
+            # ring only drawn keeps nobody out: six died before the bell (24 December).
+            (dying and (not ledger.walls_drawn or ledger.base_watch.raided(now) or ledger.base_watch.many_dying(now)) and (_few_soldiers(ledger) or not ledger.population_known or ledger.villagers is None))
             or (
                 # Behind walls the town works on until somebody is hurt.
                 not ledger.walls_drawn
