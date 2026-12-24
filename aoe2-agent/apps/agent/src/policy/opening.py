@@ -21,7 +21,7 @@ from ..home_food import FREE_FOOD
 from .allocation import Allocation
 from .candidates import SOLDIERS_BEFORE_SECOND_RANGE, ActionCandidate, too_few_farmers
 from .catalog import BY_ID, FEUDAL_BUILDINGS
-from .crowd import farms_deserted, idle_to
+from .crowd import farms_deserted, idle_to, ring_wanted
 from .gather import gather_points_due
 
 if TYPE_CHECKING:
@@ -89,6 +89,8 @@ _CAMP_WOOD = 100
 _FEUDAL_VILLAGERS = 45
 # With so many the food is saved for the Castle Age instead of more villagers.
 _CASTLE_SAVES_FROM = 32
+# Without a ring of walls the villagers it would take, and what it costs, let the town grow.
+_CASTLE_SAVES_FROM_IN_THE_OPEN = 40
 _CASTLE_FOOD_NEAR, _CASTLE_GOLD_NEAR = 550, 150
 # Soldiers, the scout included, trained while the Castle Age is researched. Without it by
 # this time, on the game clock, they come first: the raids start at 21:00.
@@ -481,9 +483,10 @@ def _feudal_steps(
     # Behind closed walls the age comes first: 20 soldiers never held a raid of 40.
     # None are ordered here even under attack: five militia took 300 food and 70 gold for a
     # few archers at 17:00, and the age came later (match TT).
-    behind_walls = state.walls_drawn > 0
+    behind_walls = state.walls_drawn > 0 or not ring_wanted()
+    saves_from = _CASTLE_SAVES_FROM if ring_wanted() else _CASTLE_SAVES_FROM_IN_THE_OPEN
     armed = paid or (late and not near and not behind_walls)
-    if not armed and town >= _CASTLE_SAVES_FROM and state.food < _castle_price(state, "food") + _FOOD_FOR_TWO:
+    if not armed and town >= saves_from and state.food < _castle_price(state, "food") + _FOOD_FOR_TWO:
         growing = False
     # The first raid beaten, the next one comes with the units of the Castle Age.
     saving = (

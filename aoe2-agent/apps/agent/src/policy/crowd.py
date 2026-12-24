@@ -7,6 +7,7 @@ resource on the screen, and came after the defence, the strategist and the farms
 
 from __future__ import annotations
 
+import os
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
@@ -80,11 +81,19 @@ def farms_deserted(state: PolicyState) -> bool:
 _DESERTED = 4
 
 
+def ring_wanted() -> bool:
+    """Whether the ring of walls is built at all. AOE2_WALLS=off leaves it out, to compare: it
+    took 320 wood and stone and five villagers for six minutes, and stood open when the raid
+    came (match fourteen, 24 December)."""
+    return os.environ.get("AOE2_WALLS", "on").lower() != "off"
+
+
 def walls_order(state: PolicyState) -> ActionCandidate | None:
     """The ring of walls, once the Feudal Age allows stone; later a look for holes in it."""
     first = state.walls_drawn == 0
     if (
-        state.age in ("", "Dark Age")
+        not ring_wanted()
+        or state.age in ("", "Dark Age")
         or not state.age_known
         or (state.villagers or 0) < _WALLS_FROM
         or state.bell_rung

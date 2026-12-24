@@ -16,6 +16,7 @@ from gameplay_agent.policy.allocation import for_state, next_kind
 from gameplay_agent.policy.candidates import feasible_candidates
 from gameplay_agent.policy.gather import GatherPoints
 from gameplay_agent.policy.opening import (
+    _feudal_steps,
     _lacking,
     first_house,
     opening_allocation,
@@ -847,3 +848,22 @@ def test_the_first_wood_after_the_feudal_age_is_paid_buys_the_barracks():
     assert _step(**{**town, "wood": 180}) == "build_barracks"
     just_paid = {**town, "food": 6, "villager_jobs": {"food": 9, "wood": 13, "gold": 0}}
     assert _step(**just_paid) != "build_farm"
+
+
+def test_without_the_ring_the_town_grows_on(monkeypatch):
+    from gameplay_agent.policy.crowd import walls_order
+
+    state = _state(
+        age="Feudal Age", villagers=36, population=45, population_cap=60, food=300, wood=300,
+        stone=200, buildings_seen=frozenset({"barracks", "archery_range"}),
+        villager_jobs={"food": 16, "wood": 14, "gold": 3},
+    )
+    monkeypatch.setenv("AOE2_WALLS", "on")
+    assert walls_order(state) is not None
+    walled = replace(state, walls_drawn=1)
+    assert "queue_villager" not in _feudal_steps(walled, {})
+    monkeypatch.setenv("AOE2_WALLS", "off")
+    assert walls_order(state) is None
+    steps = _feudal_steps(state, {})
+    assert steps[:2] == ["advance_to_castle", "queue_villager"]
+    assert "queue_villager" not in _feudal_steps(replace(state, villagers=41), {})
