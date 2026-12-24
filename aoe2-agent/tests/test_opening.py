@@ -792,3 +792,5 @@ def test_the_first_wood_after_the_feudal_age_is_paid_buys_the_barracks():
     }
     assert _step(**town) not in {"build_farm", "build_mining_camp", "reassign_to_gold"}
     assert _step(**{**town, "wood": 180}) == "build_barracks"
+    just_paid = {**town, "food": 6, "villager_jobs": {"food": 9, "wood": 13, "gold": 0}}
+    assert _step(**just_paid) != "build_farm"

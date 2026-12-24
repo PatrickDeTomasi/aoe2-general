@@ -373,7 +373,11 @@ def _steps(state: PolicyState, possible: Collection[str]) -> list[str]:
     if enough_farm and _provided("mining_camp", state) and _unpaid("barracks", state):
         # Sixteen farmed at 15:00 with 610 food, and the barracks waited until 15:13.
         steps = [s for s in steps if s != "build_farm"]
-    if paid and _unpaid("barracks", state) and state.food >= _FED_WITHOUT_MORE_FARMS:
+    fed = (
+        state.food >= _FED_WITHOUT_MORE_FARMS
+        or state.villager_jobs.get("food", 0) >= _FARMERS_WITHOUT_MORE_FARMS
+    )
+    if paid and fed and _unpaid("barracks", state):
         # Horsemen came at 14:20 in two matches. A farm and the miners' camp had taken 160
         # wood at 12:39 and 13:00, with 543 food banked and no soldier (24 December).
         steps = [s for s in steps if s not in _WAIT_FOR_FIRST_SOLDIERS]
@@ -390,6 +394,7 @@ def _steps(state: PolicyState, possible: Collection[str]) -> list[str]:
 
 
 _FED_WITHOUT_MORE_FARMS = 200
+_FARMERS_WITHOUT_MORE_FARMS = 8  # The age has just taken all the food.
 _WAIT_FOR_FIRST_SOLDIERS = frozenset(
     {"build_farm", "build_mill", "build_mining_camp", "reassign_to_gold", "send_crowd_gold"}
 )
@@ -545,6 +550,16 @@ def _feudal_steps(
         steps.append("queue_villager")
     if farms_deserted(state):
         steps = [s for s in steps if s != "build_farm"]
+    if (
+        _unpaid("barracks", state)
+        and not _market_route(state)
+        and state.villager_jobs.get("food", 0) >= _FARMERS_WITHOUT_MORE_FARMS
+    ):
+        # With 177 wood at 13:39 a farm came before the first soldiers' house, and the
+        # horsemen before both were done (24 December).
+        if state.uncommitted("wood") < _BARRACKS_PRICE + _CAMP_PRICE:
+            steps = [s for s in steps if s not in _WAIT_FOR_BARRACKS | {"research_horse_collar"}]
+        steps.insert(steps.index("build_house") + 1, "build_barracks")
     if state.uncommitted("stone") < _STONE_FOR_TOWER or not state.walls_drawn:
         steps = [s for s in steps if s != "build_tower"]
     if _camp_due(state):
