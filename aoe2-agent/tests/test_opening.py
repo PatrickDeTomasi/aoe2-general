@@ -780,3 +780,15 @@ def test_after_a_raid_wood_gets_its_share_before_farms_and_gold():
     assert _lacking(raided) == "wood"
     rich = replace(raided, wood=300)
     assert _lacking(rich) != "wood" or opening_allocation(rich).targets["food"] <= 11
+
+
+def test_the_first_wood_after_the_feudal_age_is_paid_buys_the_barracks():
+    town = {
+        "villagers": 23, "population": 24, "population_cap": 35, "food": 300, "wood": 112,
+        "gold": 100, "age_up_paid": frozenset({"feudal_age"}),
+        "buildings_seen": frozenset({"lumber_camp", "mill", "house"}),
+        "villager_jobs": {"food": 13, "wood": 10, "gold": 0}, "building_counts": {"farm": 8},
+        "visible_classes": frozenset({"gold_mine", "villager", "tree"}),
+    }
+    assert _step(**town) not in {"build_farm", "build_mining_camp", "reassign_to_gold"}
+    assert _step(**{**town, "wood": 180}) == "build_barracks"

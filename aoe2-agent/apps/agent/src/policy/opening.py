@@ -373,6 +373,10 @@ def _steps(state: PolicyState, possible: Collection[str]) -> list[str]:
     if enough_farm and _provided("mining_camp", state) and _unpaid("barracks", state):
         # Sixteen farmed at 15:00 with 610 food, and the barracks waited until 15:13.
         steps = [s for s in steps if s != "build_farm"]
+    if paid and _unpaid("barracks", state) and state.food >= _FED_WITHOUT_MORE_FARMS:
+        # Horsemen came at 14:20 in two matches. A farm and the miners' camp had taken 160
+        # wood at 12:39 and 13:00, with 543 food banked and no soldier (24 December).
+        steps = [s for s in steps if s not in _WAIT_FOR_FIRST_SOLDIERS]
     if _camp_due(state):  # Its wood is saved: each farm of 60 took it first.
         steps = [s for s in steps if s != "build_farm"]
         if paid:
@@ -385,6 +389,10 @@ def _steps(state: PolicyState, possible: Collection[str]) -> list[str]:
     return steps
 
 
+_FED_WITHOUT_MORE_FARMS = 200
+_WAIT_FOR_FIRST_SOLDIERS = frozenset(
+    {"build_farm", "build_mill", "build_mining_camp", "reassign_to_gold", "send_crowd_gold"}
+)
 _TAKES_HOUSE_WOOD = frozenset({"build_farm", "build_lumber_camp", "build_mill"})
 _HOUSE_ROOM, _HOUSE_WOOD, _DEAREST_WOOD = 3, 25, 100
 
