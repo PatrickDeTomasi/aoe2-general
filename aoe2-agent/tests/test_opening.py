@@ -340,13 +340,24 @@ def test_gold_in_the_bank_calls_for_the_archery_range_before_farms():
 
 def test_spare_wood_and_gold_make_archers_while_food_is_gathered():
     saving = {
-        **_FEUDAL, "villagers": 31, "population": 52, "population_cap": 65, "food": 620,
+        **_FEUDAL, "villagers": 31, "population": 52, "population_cap": 65, "food": 700,
         "buildings_seen": _FEUDAL["buildings_seen"] | {"archery_range", "blacksmith"},
         "walls_drawn": 3, "stone": 190,
     }
     assert _guard_step(**{**saving, "gold": 400}, wood=610) == "train_archer"
     assert _guard_step(**{**saving, "gold": 210}, wood=610) != "train_archer"  # The age needs it.
     assert _guard_step(**{**saving, "food": 800, "gold": 400}, wood=610) == "advance_to_castle"
+
+
+def test_spare_wood_buys_a_market_when_food_is_missing_for_the_castle_age():
+    saving = {
+        **_FEUDAL, "villagers": 31, "population": 52, "population_cap": 65, "food": 430,
+        "buildings_seen": _FEUDAL["buildings_seen"] | {"archery_range", "blacksmith"},
+        "walls_drawn": 3, "stone": 190, "gold": 330,
+    }
+    assert _guard_step(**saving, wood=360) == "build_market"
+    assert _guard_step(**saving, wood=200) != "build_market"
+    assert _guard_step(**{**saving, "food": 700}, wood=360) != "build_market"
 
 
 def test_the_castle_age_comes_before_soldiers():

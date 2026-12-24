@@ -642,6 +642,16 @@ def _feudal_steps(
             s for s in steps
             if s not in _WAIT_FOR_THE_AGE or (both and s == "build_lumber_camp")
         ]
+    if (
+        not paid
+        and not _castle_buildings(state)
+        and _unpaid("market", state)
+        and state.uncommitted("wood") >= _WOOD_FOR_THE_MARKET
+        and state.food <= _castle_price(state, "food") - _FOOD_WORTH_A_MARKET
+    ):
+        # 690 wood lay there from 23:00 to 25:00 while 150 food were missing for the age, and
+        # the raid of the Castle Age came first (24 December). It turns the one into the other.
+        steps.insert(steps.index("advance_to_castle") + 1, "build_market")
     if range_first or archers_first:  # Archers eat nothing: the farms wait this once, also with little food.
         return steps
     return [*_against_hunger(state, lacking), *steps]
@@ -690,6 +700,7 @@ _RANGE_PRICE = 175
 _GOLD_FOR_ARCHERS, _ARCHER_GOLD = 120, 45
 _FARMERS_BEFORE_RANGE = 6
 _GUARD_BEHIND_WALLS = 14
+_WOOD_FOR_THE_MARKET, _FOOD_WORTH_A_MARKET = 350, 150
 _WOOD_FOR_SPARE_ARCHERS = 250
 _WAIT_FOR_RANGE = _WAIT_FOR_BARRACKS | {
     "build_mining_camp", "build_lumber_camp", "research_horse_collar", "build_tower",
