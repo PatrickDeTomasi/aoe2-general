@@ -30,10 +30,17 @@ def test_a_villager_is_always_on_order():
 
 def test_soldiers_come_before_a_town_center_while_few_stand():
     poor = {"gold": 0, "food": 200, "wood": 500}
-    assert _step(**poor, population=45) == "train_skirmisher"
+    assert _step(**poor, population=45) == "train_spearman"
     assert _step(**poor) == "build_town_center"
-    assert _step(**{**poor, "stone": 0}) == "train_skirmisher"
+    assert _step(**{**poor, "stone": 0}) == "train_spearman"
 
 
 def test_other_ages_are_left_to_the_other_rules():
     assert _step(age="Imperial Age") is None
+
+
+def test_spearmen_and_skirmishers_take_turns():
+    """War elephants tore the Town Center down among skirmishers and archers (24 December)."""
+    poor = {"wood": 300, "gold": 0, "stone": 0, "population": 45}
+    assert _step(**poor, units_bought={"spearman": 4, "skirmisher": 3}) == "train_skirmisher"
+    assert _step(**poor, units_bought={"spearman": 3, "skirmisher": 3}) == "train_spearman"

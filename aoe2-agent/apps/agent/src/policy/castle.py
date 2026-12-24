@@ -28,6 +28,8 @@ _UPGRADES = (
 )
 # So many soldiers stand before a Town Center and the economy take the wood.
 _GUARD = 20
+# So many spearmen for each skirmisher: they stop horsemen and elephants, and cost no gold.
+_SPEARMEN_SHARE = 1.0
 
 
 def castle_order(
@@ -47,6 +49,11 @@ def castle_order(
     if guard >= _UPGRADES_FROM:
         steps += _UPGRADES
     soldiers = ["train_skirmisher", "train_archer"] if guard < _ARMY and on_order < _ON_ORDER else []
+    bought = state.units_bought
+    if soldiers and bought.get("spearman", 0) <= _SPEARMEN_SHARE * bought.get("skirmisher", 0):
+        # War elephants walked through skirmishers and archers to the Town Center, and tore it
+        # down at 31:00 (24 December).
+        soldiers.insert(0, "train_spearman")
     if guard < _GUARD:
         steps += [*soldiers, "build_town_center"]
     else:
