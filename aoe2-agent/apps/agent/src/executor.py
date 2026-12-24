@@ -5885,9 +5885,8 @@ async def _select_worker(
         worker = _verified_villager_target(job=origin, skip=missed)
         if worker is None and back is None:
             worker = _verified_villager_target(job=IDLE, skip=missed)
-        if (worker is None and turn == 0) or (
-            turn == _WORKERS_TO_TRY - 1 and wrong_job and back is None
-        ):
+        last = worker is None or turn == _WORKERS_TO_TRY - 1
+        if (worker is None and turn == 0) or (last and wrong_job and back is None):
             # Taken for a miner, a cutter by the Town Center was clicked again and again,
             # and eight stayed on 700 unspent gold (24 December).
             worker, back = await _worker_at_the_camp(origin)
