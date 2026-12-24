@@ -674,7 +674,7 @@ def _feudal_steps(
         # 690 wood lay there from 23:00 to 25:00 while 150 food were missing for the age, and
         # the raid of the Castle Age came first (24 December). It turns the one into the other.
         steps.insert(steps.index("advance_to_castle") + 1, "build_market")
-    if spare_miners := _spare_miners(state):
+    if spare_miners := _spare_miners(state, possible):
         steps = [s for s in steps if s != spare_miners]
         steps.insert(steps.index("advance_to_castle") + 1, spare_miners)
     if range_first or archers_first:  # Archers eat nothing: the farms wait this once, also with little food.
@@ -862,15 +862,18 @@ def _moves(state: PolicyState, lacking: ResourceKind) -> list[str]:
 _LEAST_MOVE = 2
 
 
-def _spare_miners(state: PolicyState) -> str | None:
+def _spare_miners(state: PolicyState, possible: Collection[str]) -> str | None:
     """The order that takes a miner nobody needs to where most are missing. Six mined from
     12:00 on, where three were wanted and then none: 940 gold lay there at 20:00, and the
-    archery range had waited until 19:24 for its wood (24 December)."""
+    archery range had waited until 19:24 for its wood (24 December). With no farm free for
+    them eleven mined on to 1,400 gold, though wood was short as well."""
     wanted, jobs = opening_allocation(state).targets, state.villager_jobs
     if jobs.get("gold", 0) - wanted["gold"] < _LEAST_MOVE:
         return None
-    to = max(("wood", "food"), key=lambda kind: wanted[kind] - jobs.get(kind, 0))
-    return f"reassign_to_{to}" if wanted[to] - jobs.get(to, 0) >= _LEAST_MOVE else None
+    lacks = {kind: wanted[kind] - jobs.get(kind, 0) for kind in ("wood", "food")}
+    short = sorted((k for k in lacks if lacks[k] >= _LEAST_MOVE), key=lambda k: -lacks[k])
+    orders = [f"reassign_to_{kind}" for kind in short]
+    return next((order for order in orders if order in possible), next(iter(orders), None))
 
 
 def _farms_due(state: PolicyState, possible: Collection[str]) -> bool:

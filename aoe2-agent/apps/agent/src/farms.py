@@ -51,6 +51,55 @@ def empty_farms(entities: Sequence[object], farmers: int | None) -> list[EntityS
     )[:spare]
 
 
+# Half a farm's box, as shares of the Town Center's width: three tiles where that has 3.9.
+_HALF_FARM = (0.39, 0.195)
+# A box this much wider than one farm covers several.
+_SEVERAL = 1.4
+
+
+def with_known_farms(
+    entities: Sequence[dict], offsets: Sequence[tuple[int, int]], size: tuple[int, int]
+) -> list[dict]:
+    """This view with every farm paid for in its place beside the Town Center.
+
+    Farms side by side look like one field: of thirteen two or three were seen, idle
+    villagers found "no food in reach" beside eight empty ones, and five farmed for 45
+    villagers with 1,400 gold unspent (24 December).
+    """
+    home = max(
+        (e for e in entities if e.get("class") == "town_center" and e.get("bbox")),
+        key=lambda e: e.get("confidence") or 0.0, default=None,
+    )
+    if home is None or not offsets:
+        return list(entities)
+    x0, _y0, x1, _y1 = home["bbox"]
+    across, down = (_HALF_FARM[0] * (x1 - x0), _HALF_FARM[1] * (x1 - x0))
+    x, y = home["center"]
+    known = [
+        (x + dx, y + dy) for dx, dy in offsets
+        if 0 < x + dx < size[0] and 0 < y + dy < size[1]
+    ]
+
+    def replaced(entity: dict) -> bool:
+        if entity.get("class") != "farm" or not (box := entity.get("bbox")):
+            return False
+        a, b = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        if any(abs(a - i) / across + abs(b - j) / down < 1 for i, j in known):
+            return True
+        inside = sum(box[0] < i < box[2] and box[1] < j < box[3] for i, j in known)
+        return inside >= 1 and box[2] - box[0] > _SEVERAL * 2 * across
+
+    fields = [
+        {
+            **home, "id": f"known_farm_{number}", "class": "farm", "raw_class_name": "farm",
+            "class_agreement": None, "center": (i, j), "confidence": 0.9,
+            "bbox": [i - across, j - down, i + across, j + down],
+        }
+        for number, (i, j) in enumerate(known)
+    ]
+    return [e for e in entities if not replaced(e)] + fields
+
+
 def _on_field(farm: EntitySnapshot, spot: tuple[float, float]) -> bool:
     assert farm.bbox is not None
     x0, y0, x1, y1 = farm.bbox
@@ -89,4 +138,4 @@ class FarmWatch:
         return self.empty if now - self.at <= _KNOWN_SECONDS else 0
 
 
-__all__ = ["FarmWatch", "empty_farms"]
+__all__ = ["FarmWatch", "empty_farms", "with_known_farms"]

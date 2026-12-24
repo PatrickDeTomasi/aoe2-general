@@ -45,7 +45,7 @@ from .entity_utils import (
 )
 from .far_sheep import FarSheep
 from .farm_pace import FarmPace, farms_paid
-from .farms import FarmWatch, empty_farms
+from .farms import FarmWatch, empty_farms, with_known_farms
 from .ground_search import Ground, free_spots, spread
 from .ground_watch import GroundWatch
 from .help_panel import NO_PANEL, ButtonHelp, Unread, button_point, read_help_panel
@@ -299,6 +299,7 @@ def set_detected_entities(entities: Sequence[object]) -> None:
             normalized.append(e)
         else:
             log.warning("detected_entity_unrecognized_type", entity_type=type(e).__name__)
+    normalized = with_known_farms(normalized, current_ledger().farm_offsets, _window_size())
     if _newest_capture(normalized) != _newest_capture(_detected_entities):
         _earlier_entities = _detected_entities
     _detected_entities = normalized
@@ -704,6 +705,8 @@ class ActionLedger:
     houses_coming: tuple[int, float] = (0, 0.0)
     home_food: HomeFood = field(default_factory=HomeFood)
     farm_watch: FarmWatch = field(default_factory=FarmWatch)
+    # The farms paid for, relative to the Town Center.
+    farm_offsets: list[tuple[int, int]] = field(default_factory=list)
     walls_drawn: int = 0
     wall_legs: set[tuple[tuple[int, int], tuple[int, int]]] = field(default_factory=set)
     gates: set[tuple[float, float]] = field(default_factory=set)  # Sides that have one.
@@ -1904,6 +1907,8 @@ def _settle_pending_placements(
                 current_ledger().foundations.append(pending)
                 if pending.building_class != "farm":
                     current_ledger().sites.append(pending)
+                elif pending.home_offset is not None:
+                    current_ledger().farm_offsets.append(pending.home_offset)
                 if spec.unique or pending.is_house:
                     # Unique prerequisites stay unavailable until construction
                     # is seen. Repeatable farms only need purchase settlement;

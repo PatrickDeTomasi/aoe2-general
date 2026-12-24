@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from gameplay_agent import executor as ex
-from gameplay_agent.farms import FarmWatch, empty_farms
+from gameplay_agent.farms import FarmWatch, empty_farms, with_known_farms
 from gameplay_agent.ground_watch import GroundWatch
 from gameplay_agent.policy.crowd import farms_order, walls_order
 from gameplay_agent.policy.gather import GatherPoints, gather_points_due
@@ -155,3 +155,18 @@ def test_the_foot_of_the_town_center_lies_outside_its_box():
     from gameplay_agent.executor import _foot
 
     assert _foot((780, 380, 1140, 600))[1] > 600
+
+
+def test_farms_side_by_side_are_known_from_where_they_were_paid():
+    """Thirteen looked like two or three, and eight stood empty (24 December)."""
+    home = _entity("tc", "town_center", 960, 540, (176, 121))
+    merged = _entity("field", "farm", 1240, 300, (228, 135))
+    alone = _entity("far", "farm", 400, 900)
+    offsets = [(200, -180), (337, -249), (337, -111), (5000, 0)]
+    view = with_known_farms([home, merged, alone], offsets, (1920, 1080))
+    assert [e["id"] for e in view if e["class"] == "farm"] == [
+        "far", "known_farm_0", "known_farm_1", "known_farm_2",
+    ]
+    assert len(empty_farms(view, 1)) == 3
+    assert with_known_farms([merged], offsets, (1920, 1080)) == [merged]
+    assert with_known_farms([home, merged], [], (1920, 1080)) == [home, merged]

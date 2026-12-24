@@ -877,6 +877,8 @@ def test_miners_nobody_needs_go_where_most_are_missing():
         villager_jobs={"food": 14, "wood": 6, "gold": 6},
     )
     assert _feudal_steps(rich, {})[1] == "reassign_to_wood"
+    no_farm_free = replace(rich, villagers=42, villager_jobs={"food": 10, "wood": 13, "gold": 11})
+    assert _feudal_steps(no_farm_free, {"reassign_to_wood"})[1] == "reassign_to_wood"
     few = replace(rich, gold=100, villager_jobs={"food": 14, "wood": 12, "gold": 3})
     assert "reassign_to_wood" not in _feudal_steps(few, {})[:3]
 
