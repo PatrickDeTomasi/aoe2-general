@@ -894,3 +894,21 @@ def test_the_town_grows_until_the_castle_age_is_near():
     assert trains()
     assert not trains(food=450)
     assert not trains(villagers=42)
+
+
+def test_a_small_raid_does_not_eat_the_food_for_villagers():
+    """Fourteen spearmen in six minutes, and 28 villagers throughout (24 December)."""
+    from gameplay_agent.policy.fallback import soldiers_first
+
+    def first(**change):
+        state = _state(**{**dict(
+            age="Feudal Age", population=35, population_cap=50, food=60, wood=100, villagers=28,
+            under_attack=True, buildings_seen=frozenset({"barracks"}),
+        ), **change})
+        order = soldiers_first(feasible_candidates(state), state)
+        return order.id if order else None
+
+    assert first() is None
+    assert first(population=31) == "train_spearman"  # Three soldiers are too few.
+    assert first(food=200) == "train_spearman"
+    assert first(pending_villagers=1, pending_population=1) == "train_spearman"

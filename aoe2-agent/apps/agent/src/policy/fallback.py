@@ -69,6 +69,27 @@ def priority_action(
 _DEFENDERS_ON_ORDER = 5
 
 
+# A villager costs 50 food and a spearman 35, who so took every bit of it as it came: fourteen
+# of them from 15:40 to 21:45, for a raid of a few horsemen, while the town stood at 28
+# villagers (24 December).
+_GUARD_AGAINST_FEW, _FOOD_FOR_BOTH, _TOWN_GROWS_TO = 6, 100, 40
+
+
+def _villager_before_soldier(state: PolicyState) -> bool:
+    """Whether a few soldiers stand, and the little food there is belongs to a villager."""
+    on_order = state.pending_population - state.pending_villagers
+    return (
+        state.age == "Feudal Age"
+        and state.pending_villagers == 0
+        and state.villagers is not None
+        and state.villagers < _TOWN_GROWS_TO
+        and (state.military or 0) + on_order >= _GUARD_AGAINST_FEW
+        and state.uncommitted("food") < _FOOD_FOR_BOTH
+        and not {"castle_age"} & set(state.age_up_paid)
+        and not state.bell_rung
+    )
+
+
 def soldiers_first(
     candidates: tuple[ActionCandidate, ...], state: PolicyState
 ) -> ActionCandidate | None:
@@ -76,6 +97,8 @@ def soldiers_first(
     if not state.under_attack:
         return None
     if state.pending_population - state.pending_villagers >= _DEFENDERS_ON_ORDER:
+        return None
+    if _villager_before_soldier(state):
         return None
     by_id = {candidate.id: candidate for candidate in candidates}
     wanted = ("train_unique_unit", *_TRAINING.get(state.age, ()))
