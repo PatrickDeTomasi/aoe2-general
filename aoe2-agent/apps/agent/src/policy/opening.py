@@ -597,6 +597,16 @@ def _feudal_steps(
         steps = [s for s in steps if s not in shooters]
         at = steps.index("build_house") + 1
         steps[at:at] = shooters
+    if (
+        ranged
+        and not armed
+        and on_order < _GUARD_ON_ORDER
+        and state.uncommitted("wood") >= _WOOD_FOR_SPARE_ARCHERS
+        and state.uncommitted("gold") >= _castle_price(state, "gold") + _ARCHER_GOLD
+    ):
+        # They take nothing the next age asks for: 613 wood and 400 gold lay there at 23:58
+        # while the food for it was gathered (24 December).
+        steps = ["advance_to_castle", "train_archer", *(s for s in steps if s not in {"advance_to_castle", "train_archer"})]
     if state.uncommitted("stone") < _STONE_FOR_TOWER or not state.walls_drawn:
         steps = [s for s in steps if s != "build_tower"]
     if _camp_due(state):
@@ -680,6 +690,7 @@ _RANGE_PRICE = 175
 _GOLD_FOR_ARCHERS, _ARCHER_GOLD = 120, 45
 _FARMERS_BEFORE_RANGE = 6
 _GUARD_BEHIND_WALLS = 14
+_WOOD_FOR_SPARE_ARCHERS = 250
 _WAIT_FOR_RANGE = _WAIT_FOR_BARRACKS | {
     "build_mining_camp", "build_lumber_camp", "research_horse_collar", "build_tower",
 }

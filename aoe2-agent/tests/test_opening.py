@@ -338,6 +338,17 @@ def test_gold_in_the_bank_calls_for_the_archery_range_before_farms():
     assert _guard_step(**{**ranged, "gold": 200, "food": 200}, wood=60) == "train_skirmisher"
 
 
+def test_spare_wood_and_gold_make_archers_while_food_is_gathered():
+    saving = {
+        **_FEUDAL, "villagers": 31, "population": 52, "population_cap": 65, "food": 620,
+        "buildings_seen": _FEUDAL["buildings_seen"] | {"archery_range", "blacksmith"},
+        "walls_drawn": 3, "stone": 190,
+    }
+    assert _guard_step(**{**saving, "gold": 400}, wood=610) == "train_archer"
+    assert _guard_step(**{**saving, "gold": 210}, wood=610) != "train_archer"  # The age needs it.
+    assert _guard_step(**{**saving, "food": 800, "gold": 400}, wood=610) == "advance_to_castle"
+
+
 def test_the_castle_age_comes_before_soldiers():
     """28 soldiers of the Feudal Age lost to the first raid, and had cost that age."""
     rich = {
