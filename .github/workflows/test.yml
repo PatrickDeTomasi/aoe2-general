@@ -1,0 +1,74 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # What somebody at home does: unpack into a folder with a space in its name, and install.
+  install:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install from scratch
+        shell: powershell
+        run: |
+          $to = "$env:RUNNER_TEMP\My Games\aoe2-general"
+          New-Item -ItemType Directory $to | Out-Null
+          git archive --format=zip -o "$env:RUNNER_TEMP\a.zip" HEAD
+          Expand-Archive "$env:RUNNER_TEMP\a.zip" $to
+          cmd /c "`"$to\Install.bat`" -Quiet"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cmd /c "`"$to\Install.bat`" -Quiet"
+          exit $LASTEXITCODE
+      - name: Everything loads, and the checks speak plainly
+        shell: powershell
+        run: |
+          $to = "$env:RUNNER_TEMP\My Games\aoe2-general"
+          $py = "$to\aoe2-agent\.venv\Scripts\python.exe"
+          & $py -c "import gameplay_agent.main, onnxruntime, sys; print(onnxruntime.get_available_providers())"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Set-Location "$to\general-call"
+          & $py -c "import army_tools; print('voice tools ok')"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $out = & $py "$to\setup\setup_window.py" --check | Out-String
+          Write-Host $out
+          # No game and no Claude here, so it must say so rather than fall over.
+          if ($out -notmatch 'Not found on this PC' -or $out -match 'could not be checked') { exit 1 }
+          exit 0
+
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        shell: powershell
+        run: .\setup\install.ps1 -Quiet -Dev
+      - name: Lint
+        if: matrix.part == 0
+        working-directory: aoe2-agent
+        run: .venv\Scripts\ruff check apps/agent/src
+      - name: Tests, part ${{ matrix.part }}
+        shell: bash
+        working-directory: aoe2-agent
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          # The Redis tests need a Redis server; the army doesn't use it.
+          files=$(ls tests/test_*.py ../army-window/test_*.py ../setup/test_*.py | grep -v test_redis_broker | awk "NR % 4 == ${{ matrix.part }}")
+          .venv/Scripts/python -m pytest -q -p no:cacheprovider --timeout 600 $files

@@ -1,0 +1,947 @@
+"""
+YOLO-based entity detection for AoE2.
+
+Provides fast, accurate detection of game entities (units, buildings, resources)
+with bounding boxes and semantic IDs for action targeting.
+
+Supports both PyTorch (.pt) and ONNX (.onnx) model formats.
+ONNX is recommended for Windows ARM64 where PyTorch is not available.
+"""
+
+from __future__ import annotations
+
+import gc
+import io
+import logging
+import math
+import time
+from dataclasses import replace
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+import numpy as np
+from core import DetectedEntity
+
+from ._ultralytics_results import yolo_boxes_to_lists
+from .berries import has_berries
+from .mock import mock_detect
+from .model_metadata import parse_ultralytics_names
+from .onnx_layout import UnknownOnnxLayoutError, decode_example
+from .postprocess import nms
+from .preprocess import letterbox
+from .sahi import (
+    onnx_sahi_detect,
+    sahi_detect,
+)
+from .snow import is_snowy, readable
+from .snow_sheep import SheepOnSnow
+
+logger = logging.getLogger(__name__)
+
+# DXGI's codes for a graphics device that is gone: removed, hung, reset, driver
+# error. Every later call on the same session fails too.
+_GPU_LOST_CODES = ("887A0005", "887A0006", "887A0007", "887A0020")
+# While the CPU does the work, try the graphics card again this often, this many
+# times: a new session stops detection for a moment.
+_GPU_RETRY_S = 30.0
+_GPU_RETRIES = 3
+# What the model calls a sheep on snow, and how sure the colours of one are: enough for
+# the agent to send a villager (0.45).
+_SMALL_ANIMALS = frozenset({"sheep", "goose", "goat", "turkey", "boar", "deer", "wolf"})
+_SHEEP_BY_COLOUR = 0.7
+# A bush whose berries show, and how sure the model must be of one that shows none.
+_BERRIES_BY_COLOUR = 0.7
+_BUSH_WITHOUT_BERRIES = 0.25
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    import onnxruntime as ort
+    from PIL import Image
+
+    from .._classes_schema import ClassesYaml
+
+
+def _load_default_classes() -> list[str]:
+    """Load class names from classes.yaml (single source of truth).
+
+    Falls back to a minimal list if the YAML file can't be loaded.
+    PyTorch backend overrides this with model.names at load time anyway —
+    this only affects ONNX and mock backends.
+    """
+    yaml_path = Path(__file__).parent.parent / "training" / "config" / "classes.yaml"
+    try:
+        import yaml
+
+        with yaml_path.open() as f:
+            data = cast("ClassesYaml", yaml.safe_load(f))
+        classes = sorted(data["classes"], key=lambda c: c["id"])
+        return [c["name"] for c in classes]
+    except Exception:
+        logger.warning("Could not load classes.yaml, using minimal fallback")
+        return [
+            "tree",
+            "gold_mine",
+            "stone_mine",
+            "berry_bush",
+            "relic",
+            "deer",
+            "boar",
+            "wolf",
+            "sheep",
+            "town_center",
+            "house",
+            "lumber_camp",
+            "mining_camp",
+            "mill",
+            "market",
+            "dock",
+            "farm",
+            "barracks",
+            "archery_range",
+            "stable",
+            "blacksmith",
+            "siege_workshop",
+            "monastery",
+            "castle",
+            "university",
+            "gate",
+            "wall",
+            "tower",
+            "wonder",
+            "krepost",
+            "villager",
+            "trade_cart",
+            "fishing_ship",
+            "scout_line",
+            "knight_line",
+            "camel_line",
+            "battle_elephant",
+            "archer_line",
+            "skirmisher_line",
+            "cavalry_archer",
+            "hand_cannoneer",
+            "militia_line",
+            "spearman_line",
+            "eagle_line",
+            "ram",
+            "mangonel_line",
+            "scorpion",
+            "trebuchet",
+            "monk",
+            "king",
+            "unique_archer",
+            "unique_cavalry",
+            "unique_infantry",
+            "unique_siege",
+            "unique_ship",
+            "fish",
+            "galley",
+            "fire_galley",
+            "siege_tower",
+            "goose",
+        ]
+
+
+DEFAULT_CLASSES = _load_default_classes()
+
+
+def onnx_providers(available: Sequence[str]) -> list[str | tuple[str, dict[str, str]]]:
+    """The fastest onnxruntime providers on this machine: DirectML on Windows, CoreML
+    on macOS, then the CPU.
+
+    CoreML must compile to MLProgram. Its default NeuralNetwork format stores
+    integer tensors as floats, so the YOLO26 end-to-end head picks the wrong top-k
+    anchors: on the independent test set v9 fell from F1 0.842 (CPU) to 0.282. The
+    detection server sets the same option.
+    """
+    providers: list[str | tuple[str, dict[str, str]]] = []
+    if "DmlExecutionProvider" in available:
+        providers.append("DmlExecutionProvider")
+    if "CoreMLExecutionProvider" in available:
+        providers.append(("CoreMLExecutionProvider", {"ModelFormat": "MLProgram"}))
+    if "CPUExecutionProvider" in available:
+        providers.append("CPUExecutionProvider")
+    return providers
+
+
+def gpu_was_lost(error: Exception) -> bool:
+    """Whether the graphics driver restarted, so the session is dead for good."""
+    return any(code in str(error).upper() for code in _GPU_LOST_CODES)
+
+
+class EntityDetector:
+    """YOLO-based entity detector for AoE2 screenshots.
+
+    Supports PyTorch (.pt), ONNX (.onnx) models, and mock mode for testing.
+    ONNX mode uses onnxruntime: DirectML on Windows, CoreML on macOS.
+    """
+
+    # Runs in the agent's process, so it reads the capture's pixels directly; only
+    # the HTTP detector needs an encoded image.
+    takes_pixels = True
+
+    def __init__(
+        self,
+        model_path: str | None = None,
+        class_names: list[str] | None = None,
+        confidence_threshold: float = 0.35,
+        use_mock: bool = False,
+        imgsz: int = 1280,
+        use_sahi: bool = True,
+    ) -> None:
+        """Initialize the detector.
+
+        Args:
+            model_path: Path to YOLO .pt or .onnx weights file
+            class_names: List of class names (order matches model output)
+            confidence_threshold: Minimum confidence for detections
+            use_mock: If True, use mock detections (for testing without model)
+            imgsz: Inference resolution (higher = more detections on large screenshots)
+            use_sahi: If True, use SAHI sliced inference for large images (PyTorch only)
+        """
+        self.class_names = class_names or DEFAULT_CLASSES
+        self.confidence_threshold = confidence_threshold
+        # Per-class thresholds from shared config
+        from detection.inference.thresholds import CLASS_THRESHOLDS
+
+        self.class_thresholds: dict[str, float] = dict(CLASS_THRESHOLDS)
+        self.use_mock = use_mock
+        self.use_sahi = use_sahi
+        self.model = None
+        self.onnx_session = None
+        self.backend = None  # 'pytorch', 'onnx', or None
+        self.input_size = imgsz  # YOLO input size
+        # Populated from the ONNX graph in _load_onnx(). A static-shape export
+        # (e.g. [1,3,640,640]) pins these; a dynamic re-export leaves them at
+        # the permissive defaults so the configured imgsz / batched SAHI is used.
+        self.onnx_batch_dynamic = True
+        self.onnx_input_hw: tuple[int, int] | None = None
+        self._class_counters: dict[str, int] = {}
+        self._onnx_path: str | None = None
+        self._gpu_retries_left = _GPU_RETRIES
+        self._sheep_on_snow = SheepOnSnow()
+        self.snowy = False  # Whether the last picture was of a snowy map.
+        # When to try the graphics card again; None while it does the work.
+        self._gpu_retry_at: float | None = None
+
+        if model_path and not use_mock:
+            self._load_model(model_path)
+
+    def _load_model(self, model_path: str) -> None:
+        """Load YOLO model from weights file (supports .pt and .onnx)."""
+        path = Path(model_path)
+
+        # Check for ONNX version if .pt specified but not found
+        if not path.exists() and path.suffix == ".pt":
+            onnx_path = path.with_suffix(".onnx")
+            if onnx_path.exists():
+                path = onnx_path
+                model_path = str(onnx_path)
+
+        if not path.exists():
+            print(f"WARNING: Model not found: {model_path}. Using mock detection.")
+            self.use_mock = True
+            return
+
+        # Load based on file extension
+        if path.suffix == ".onnx":
+            self._load_onnx(model_path)
+        else:
+            self._load_pytorch(model_path)
+
+    def _load_pytorch(self, model_path: str) -> None:
+        """Load PyTorch YOLO model."""
+        try:
+            from detection._ultralytics_compat import YOLO
+
+            self.model = YOLO(model_path)
+            self.backend = "pytorch"
+            self.use_mock = False
+            # Use class names from the model itself (authoritative)
+            if hasattr(self.model, "names") and self.model.names:
+                self.class_names = list(self.model.names.values())
+            print(
+                f"Loaded PyTorch model: {model_path} ({len(self.class_names)} classes, SAHI={'on' if self.use_sahi else 'off'})"
+            )
+        except ImportError:
+            print("WARNING: ultralytics not installed. Trying ONNX...")
+            # Try ONNX fallback
+            onnx_path = Path(model_path).with_suffix(".onnx")
+            if onnx_path.exists():
+                self._load_onnx(str(onnx_path))
+            else:
+                print("WARNING: No ONNX model found. Using mock detection.")
+                self.use_mock = True
+        except Exception as e:
+            print(f"WARNING: Failed to load PyTorch model: {e}. Using mock detection.")
+            self.use_mock = True
+
+    def _load_onnx(self, model_path: str) -> None:
+        """Load ONNX model using onnxruntime with optimized session options."""
+        try:
+            import onnxruntime as ort
+
+            providers = onnx_providers(ort.get_available_providers())
+            self.onnx_session = self._new_onnx_session(model_path, providers)
+            self._onnx_path = model_path
+            self.backend = "onnx"
+            self.use_mock = False
+            # Like the PyTorch path: names embedded by the export are authoritative.
+            embedded_names = parse_ultralytics_names(
+                self.onnx_session.get_modelmeta().custom_metadata_map.get("names")
+            )
+            if embedded_names is not None:
+                self.class_names = list(embedded_names)
+            # Inspect the declared input shape so inference adapts to a
+            # static-shape export instead of assuming a dynamic batch / the
+            # configured imgsz. onnxruntime reports symbolic dims as strings.
+            try:
+                # onnxruntime types this loosely; absorb into object + narrow below.
+                shape: list[object] = self.onnx_session.get_inputs()[0].shape
+                if len(shape) == 4:
+                    b, _c, h, w = shape
+                    self.onnx_batch_dynamic = not (isinstance(b, int) and b > 0)
+                    if isinstance(h, int) and h > 0 and isinstance(w, int) and w > 0:
+                        self.onnx_input_hw = (h, w)
+                        if self.onnx_input_hw != (self.input_size, self.input_size):
+                            logger.info(
+                                "ONNX has static input %sx%s; using it for inference (imgsz=%d ignored)",
+                                h,
+                                w,
+                                self.input_size,
+                            )
+            except Exception:
+                logger.debug("Could not read ONNX input shape; assuming dynamic", exc_info=True)
+            print(
+                f"Loaded ONNX model: {model_path} (providers={providers}, "
+                f"static_hw={self.onnx_input_hw}, batch_dynamic={self.onnx_batch_dynamic})"
+            )
+        except ImportError:
+            print("WARNING: onnxruntime not installed. Using mock detection.")
+            self.use_mock = True
+        except Exception as e:
+            print(f"WARNING: Failed to load ONNX model: {e}. Using mock detection.")
+            self.use_mock = True
+
+    @staticmethod
+    def _new_onnx_session(
+        model_path: str, providers: list[str | tuple[str, dict[str, str]]]
+    ) -> ort.InferenceSession:
+        """Open the model with optimized session options."""
+        import os
+
+        import onnxruntime as ort
+
+        sess_options = ort.SessionOptions()
+        sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        num_threads = min(os.cpu_count() or 4, 8)
+        sess_options.intra_op_num_threads = num_threads
+        sess_options.inter_op_num_threads = max(1, num_threads // 2)
+        return ort.InferenceSession(model_path, sess_options, providers=providers)
+
+    def _run_onnx(self, img_array: np.ndarray) -> list[np.ndarray]:
+        """Run the model, and open it again if the graphics driver restarted.
+
+        Live, a driver restart ended a match: every later call failed, 126 times,
+        and the agent saw an empty map from then on.
+        """
+        if self._gpu_retry_at is not None and time.monotonic() >= self._gpu_retry_at:
+            self._reopen_onnx(on_gpu=True)
+        try:
+            return self._run_session(img_array)
+        except Exception as error:
+            if not gpu_was_lost(error):
+                raise
+            logger.warning("graphics device lost, opening the model again: %s", error)
+        self._reopen_onnx(on_gpu=True)
+        try:
+            return self._run_session(img_array)
+        except Exception as error:
+            if not gpu_was_lost(error):
+                raise
+        self._reopen_onnx(on_gpu=False)
+        return self._run_session(img_array)
+
+    def _run_session(self, img_array: np.ndarray) -> list[np.ndarray]:
+        if self.onnx_session is None:
+            raise RuntimeError("ONNX session not initialised; call _load_onnx() first")
+        input_name = cast("str", self.onnx_session.get_inputs()[0].name)
+        return cast("list[np.ndarray]", self.onnx_session.run(None, {input_name: img_array}))
+
+    def _reopen_onnx(self, *, on_gpu: bool) -> None:
+        """Replace the session. Without the graphics card the CPU does the work.
+
+        Not through `_load_onnx`: that one falls back to invented detections.
+        """
+        import onnxruntime as ort
+
+        if self._onnx_path is None:
+            raise RuntimeError("no ONNX model was loaded")
+        # Windows hands out the dead device again while anything still holds it.
+        self.onnx_session = None
+        gc.collect()
+        if on_gpu and self._gpu_retries_left > 0:
+            self._gpu_retries_left -= 1
+            try:
+                self.onnx_session = self._new_onnx_session(
+                    self._onnx_path, onnx_providers(ort.get_available_providers())
+                )
+            except Exception as error:
+                logger.warning("the graphics card does not take the model: %s", error)
+            else:
+                self._gpu_retry_at = None
+                return
+        self.onnx_session = self._new_onnx_session(self._onnx_path, ["CPUExecutionProvider"])
+        self._gpu_retry_at = (
+            time.monotonic() + _GPU_RETRY_S if self._gpu_retries_left > 0 else None
+        )
+        logger.warning("the CPU detects now; tries left on the GPU: %d", self._gpu_retries_left)
+
+    def _reset_counters(self) -> None:
+        """Reset entity ID counters for new detection."""
+        self._class_counters = dict.fromkeys(self.class_names, 0)
+
+    def _generate_id(self, class_name: str) -> str:
+        """Generate unique ID for detected entity."""
+        if class_name not in self._class_counters:
+            self._class_counters[class_name] = 0
+        idx = self._class_counters[class_name]
+        self._class_counters[class_name] += 1
+        return f"{class_name}_{idx}"
+
+    def _get_threshold(self, class_name: str) -> float:
+        """Get confidence threshold for a class (lower for small entities)."""
+        return self.class_thresholds.get(class_name, self.confidence_threshold)
+
+    def detect(self, screenshot: bytes | Image.Image) -> list[DetectedEntity]:
+        """Detect entities in screenshot (full SAHI for accuracy).
+
+        Args:
+            screenshot: JPEG bytes or PIL Image
+
+        Returns:
+            List of detected entities sorted by class, then by confidence
+        """
+        import time
+
+        t0 = time.monotonic()
+        self._reset_counters()
+
+        if self.use_mock:
+            entities = mock_detect(screenshot, self._generate_id)
+        elif self.backend == "onnx" and self.use_sahi:
+            # ONNX + SAHI: batch all tiles in one inference call
+            from PIL import Image as PILImage
+
+            if isinstance(screenshot, bytes):
+                image = PILImage.open(io.BytesIO(screenshot))
+            else:
+                image = screenshot
+            if image.size[0] > 640:
+                entities = onnx_sahi_detect(self, image)
+            else:
+                entities = self._onnx_detect(screenshot)
+        elif self.backend == "onnx":
+            entities = self._onnx_detect(screenshot)
+        else:
+            entities = self._pytorch_detect(screenshot)
+
+        # Apply NMS to remove duplicate overlapping detections
+        entities = nms(entities, iou_threshold=0.5)
+
+        elapsed = time.monotonic() - t0
+        logger.info(
+            "detect_full elapsed=%.2fs entities=%d mode=%s",
+            elapsed,
+            len(entities),
+            "onnx_sahi" if self.backend == "onnx" and self.use_sahi else self.backend,
+        )
+
+        return entities
+
+    def detect_fast(self, screenshot: bytes | Image.Image) -> list[DetectedEntity]:
+        """Fast detection without SAHI tiling. For mid-turn rescans.
+
+        Single-pass inference at imgsz resolution. Much faster (~1-2s vs ~28s)
+        but may miss very small objects (~20px sheep). Use full detect() for
+        the initial per-turn detection, and detect_fast() for rescans.
+        """
+        import time
+
+        t0 = time.monotonic()
+        self._reset_counters()
+
+        if self.use_mock:
+            entities = mock_detect(screenshot, self._generate_id)
+        elif self.backend == "onnx":
+            entities = self._onnx_detect(screenshot)
+        else:
+            from PIL import Image as PILImage
+
+            if isinstance(screenshot, bytes):
+                image = PILImage.open(io.BytesIO(screenshot))
+            else:
+                image = screenshot
+            # Single-pass inference — skip SAHI
+            if self.model is None:
+                raise RuntimeError("Model not loaded; call _load_model() first")
+            results = self.model(
+                image, conf=self.confidence_threshold, imgsz=self.input_size, verbose=False
+            )
+            entities = self._parse_yolo_results(results)
+
+        entities = nms(entities, iou_threshold=0.5)
+
+        elapsed = time.monotonic() - t0
+        logger.info("detect_fast elapsed=%.2fs entities=%d", elapsed, len(entities))
+
+        return entities
+
+    def detect_fast_multi(self, screenshot: bytes | Image.Image) -> list[DetectedEntity]:
+        """Multi-resolution fast detection for small object recovery.
+
+        Two-pass inference without full SAHI tiling:
+        1. Full image at input_size (1280) — catches buildings, trees, large entities
+        2. Center 50% crop at 640 (native training res) — catches sheep, berries, deer
+
+        ~2x cost of detect_fast() but catches small objects that single pass misses.
+        Much faster than full SAHI (~2-3s vs ~28s).
+        """
+        import time
+
+        from PIL import Image as PILImage
+
+        t0 = time.monotonic()
+        self._reset_counters()
+
+        if isinstance(screenshot, bytes):
+            image = PILImage.open(io.BytesIO(screenshot))
+        else:
+            image = screenshot
+
+        if self.use_mock:
+            entities = mock_detect(screenshot, self._generate_id)
+        elif self.backend == "onnx":
+            # Pass 1: full image at input_size (1280)
+            full_entities = self._onnx_detect(screenshot)
+
+            # Pass 2: center 50% crop at 640 (native training resolution)
+            w, h = image.size
+            crop_x1 = w // 4
+            crop_y1 = h // 4
+            crop_x2 = w - crop_x1
+            crop_y2 = h - crop_y1
+            center_crop = image.crop((crop_x1, crop_y1, crop_x2, crop_y2))
+
+            # Run at 640 — the model's native training resolution
+            old_input_size = self.input_size
+            self.input_size = 640
+            crop_entities = self._onnx_detect(center_crop)
+            self.input_size = old_input_size
+
+            # Offset crop entities back to full image coordinates
+            for e in crop_entities:
+                x1, y1, x2, y2 = e.bbox
+                e.bbox = (x1 + crop_x1, y1 + crop_y1, x2 + crop_x1, y2 + crop_y1)
+                e.center = ((e.bbox[0] + e.bbox[2]) / 2, (e.bbox[1] + e.bbox[3]) / 2)
+
+            entities = full_entities + crop_entities
+            logger.debug(
+                "detect_fast_multi: full=%d crop=%d", len(full_entities), len(crop_entities)
+            )
+        else:
+            # PyTorch: same two-pass approach
+            w, h = image.size
+            if self.model is None:
+                raise RuntimeError("Model not loaded; call _load_model() first")
+            results = self.model(
+                image,
+                conf=min(self.class_thresholds.values()),
+                imgsz=self.input_size,
+                verbose=False,
+            )
+            full_entities = self._parse_yolo_results(results)
+
+            crop_x1 = w // 4
+            crop_y1 = h // 4
+            crop_x2 = w - crop_x1
+            crop_y2 = h - crop_y1
+            center_crop = image.crop((crop_x1, crop_y1, crop_x2, crop_y2))
+            if self.model is None:
+                raise RuntimeError("Model not loaded; call _load_model() first")
+            results = self.model(
+                center_crop, conf=min(self.class_thresholds.values()), imgsz=640, verbose=False
+            )
+            crop_entities = self._parse_yolo_results(results)
+            for e in crop_entities:
+                x1, y1, x2, y2 = e.bbox
+                e.bbox = (x1 + crop_x1, y1 + crop_y1, x2 + crop_x1, y2 + crop_y1)
+                e.center = ((e.bbox[0] + e.bbox[2]) / 2, (e.bbox[1] + e.bbox[3]) / 2)
+
+            entities = full_entities + crop_entities
+
+        # NMS merges duplicates from both passes
+        entities = nms(entities, iou_threshold=0.5)
+
+        elapsed = time.monotonic() - t0
+        logger.info("detect_fast_multi elapsed=%.2fs entities=%d", elapsed, len(entities))
+
+        return entities
+
+    def _pytorch_detect(self, screenshot: bytes | Image.Image) -> list[DetectedEntity]:
+        """Run detection using PyTorch/ultralytics backend.
+
+        Uses SAHI sliced inference by default for large images to detect
+        small entities (sheep, villagers) that get lost when downscaled.
+        """
+        from PIL import Image
+
+        # Convert bytes to PIL Image if needed
+        if isinstance(screenshot, bytes):
+            image = Image.open(io.BytesIO(screenshot))
+        else:
+            image = screenshot
+
+        # Use SAHI for large images (wider than tile size)
+        if self.use_sahi and image.size[0] > 640:
+            return sahi_detect(self, image)
+
+        # Standard inference for small images
+        if self.model is None:
+            raise RuntimeError("Model not loaded; call _load_model() first")
+        results = self.model(
+            image, conf=self.confidence_threshold, imgsz=self.input_size, verbose=False
+        )
+        return self._parse_yolo_results(results)
+
+    def _parse_yolo_results(self, results: object) -> list[DetectedEntity]:
+        """Parse ultralytics YOLO results into DetectedEntity list."""
+        entities = []
+        for result in cast("list[object]", results):
+            boxes_attr: object | None = getattr(result, "boxes", None)
+            if boxes_attr is None:
+                continue
+
+            boxes, classes, confidences = yolo_boxes_to_lists(boxes_attr)
+            for box, cls_id, conf in zip(boxes, classes, confidences, strict=True):
+                x1, y1, x2, y2 = box[0], box[1], box[2], box[3]
+                class_idx = int(cls_id)
+
+                if class_idx < len(self.class_names):
+                    class_name = self.class_names[class_idx]
+                else:
+                    class_name = f"unknown_{class_idx}"
+
+                center_x = (x1 + x2) / 2
+                center_y = (y1 + y2) / 2
+                area = (x2 - x1) * (y2 - y1)
+
+                entity = DetectedEntity(
+                    id=self._generate_id(class_name),
+                    class_name=class_name,
+                    bbox=(x1, y1, x2, y2),
+                    center=(center_x, center_y),
+                    confidence=float(conf),
+                    area=area,
+                )
+                entities.append(entity)
+
+        entities.sort(key=lambda e: (e.class_name, -e.confidence))
+        return entities
+
+    def _onnx_detect(self, screenshot: bytes | Image.Image) -> list[DetectedEntity]:
+        """Run detection using ONNX runtime backend."""
+        from PIL import Image
+
+        # Convert bytes to PIL Image if needed
+        if isinstance(screenshot, bytes):
+            image = Image.open(io.BytesIO(screenshot))
+        else:
+            image = screenshot
+
+        # Store original size for scaling boxes back
+        orig_width, orig_height = image.size
+
+        # A static-shape ONNX export only accepts its declared input size; fall
+        # back to the configured imgsz for a dynamic export.
+        infer_size = self.onnx_input_hw or self.input_size
+
+        # Letterbox (aspect-preserving) to match training preprocessing; a naive
+        # square resize distorts sprites and loses small classes. See
+        # inference/preprocess.py for the geometry and the inverse mapping below.
+        box = letterbox(image, infer_size)
+        img_array = np.expand_dims(readable(box.chw), axis=0)
+
+        # Run inference
+        outputs = self._run_onnx(img_array)
+
+        raw_output = outputs[0]
+        logger.debug("ONNX output shape: %s", raw_output.shape)
+
+        min_confidence = (
+            min(self.class_thresholds.values())
+            if self.class_thresholds
+            else self.confidence_threshold
+        )
+        try:
+            rows = decode_example(
+                cast("np.ndarray", raw_output[0]), min_confidence, len(self.class_names)
+            )
+        except UnknownOnnxLayoutError:
+            logger.warning(
+                "Unrecognised ONNX output shape %s; returning no detections", raw_output.shape
+            )
+            return []
+
+        # Undo the letterbox back to original screenshot coordinates:
+        # orig = (coord - pad) / scale.
+        inv = 1.0 / box.scale
+
+        entities: list[DetectedEntity] = []
+        for row in rows:
+            class_name = (
+                self.class_names[row.class_id]
+                if row.class_id < len(self.class_names)
+                else f"unknown_{row.class_id}"
+            )
+            if row.confidence < self._get_threshold(class_name):
+                continue
+
+            x1 = max(0.0, min((row.x1 - box.pad_x) * inv, orig_width))
+            y1 = max(0.0, min((row.y1 - box.pad_y) * inv, orig_height))
+            x2 = max(0.0, min((row.x2 - box.pad_x) * inv, orig_width))
+            y2 = max(0.0, min((row.y2 - box.pad_y) * inv, orig_height))
+            if x2 <= x1 or y2 <= y1:
+                continue
+
+            entities.append(
+                DetectedEntity(
+                    id=self._generate_id(class_name),
+                    class_name=class_name,
+                    bbox=(x1, y1, x2, y2),
+                    center=((x1 + x2) / 2, (y1 + y2) / 2),
+                    confidence=row.confidence,
+                    area=(x2 - x1) * (y2 - y1),
+                )
+            )
+
+        entities = self._with_berries_told(entities, image)
+        self.snowy = is_snowy(box.chw)
+        if self.snowy:
+            entities = self._with_sheep_on_snow(entities, image)
+        entities.sort(key=lambda e: (e.class_name, -e.confidence))
+        logger.debug("Final entity count: %d", len(entities))
+        return entities
+
+    def _with_berries_told(
+        self, entities: list[DetectedEntity], image: Image.Image
+    ) -> list[DetectedEntity]:
+        """Trees with berries on them are bushes; a doubtful bush without any is none."""
+        maybe = [e for e in entities if e.class_name in ("tree", "berry_bush")]
+        if not maybe:
+            return entities
+        rgb = np.asarray(image.convert("RGB"))
+        kept = [e for e in entities if e.class_name not in ("tree", "berry_bush")]
+        for entity in maybe:
+            if has_berries(rgb, entity.bbox):
+                was_tree = entity.class_name == "tree"
+                kept.append(
+                    replace(
+                        entity,
+                        id=self._generate_id("berry_bush") if was_tree else entity.id,
+                        class_name="berry_bush",
+                        confidence=max(entity.confidence, _BERRIES_BY_COLOUR),
+                    )
+                )
+            elif entity.class_name == "tree" or entity.confidence >= _BUSH_WITHOUT_BERRIES:
+                kept.append(entity)
+        return kept
+
+    def _with_sheep_on_snow(
+        self, entities: list[DetectedEntity], image: Image.Image
+    ) -> list[DetectedEntity]:
+        """The entities with our sheep added; what the model called one is dropped."""
+        for x1, y1, x2, y2 in self._sheep_on_snow.look(np.asarray(image.convert("RGB"))):
+            entities = [
+                e
+                for e in entities
+                if e.class_name not in _SMALL_ANIMALS
+                or not (x1 <= e.center[0] <= x2 and y1 <= e.center[1] <= y2)
+            ]
+            entities.append(
+                DetectedEntity(
+                    id=self._generate_id("sheep"),
+                    class_name="sheep",
+                    bbox=(float(x1), float(y1), float(x2), float(y2)),
+                    center=((x1 + x2) / 2, (y1 + y2) / 2),
+                    confidence=_SHEEP_BY_COLOUR,
+                    area=float((x2 - x1) * (y2 - y1)),
+                )
+            )
+        return entities
+
+    def detect_to_dict_list(self, screenshot: bytes | Image.Image) -> list[dict]:
+        """Detect and return as list of dictionaries.
+
+        Convenience method for LLM context building.
+        """
+        return [e.to_dict() for e in self.detect(screenshot)]
+
+    def find_entity_by_id(
+        self, entities: list[DetectedEntity], target_id: str
+    ) -> DetectedEntity | None:
+        """Find an entity by its ID.
+
+        Args:
+            entities: List of detected entities
+            target_id: Entity ID to find (e.g., "sheep_0")
+
+        Returns:
+            The matching entity, or None if not found
+        """
+        for entity in entities:
+            if entity.id == target_id:
+                return entity
+        return None
+
+    def find_entities_by_class(
+        self, entities: list[DetectedEntity], class_name: str
+    ) -> list[DetectedEntity]:
+        """Find all entities of a given class.
+
+        Args:
+            entities: List of detected entities
+            class_name: Class name to filter by
+
+        Returns:
+            List of matching entities (sorted by confidence)
+        """
+        matches = [e for e in entities if e.class_name == class_name]
+        matches.sort(key=lambda e: -e.confidence)
+        return matches
+
+    def find_nearest_entity(
+        self,
+        entities: list[DetectedEntity],
+        point: tuple[float, float],
+        class_filter: str | None = None,
+    ) -> DetectedEntity | None:
+        """Find the nearest entity to a point.
+
+        Args:
+            entities: List of detected entities
+            point: (x, y) coordinates
+            class_filter: Optional class name to filter by
+
+        Returns:
+            Nearest entity, or None if no entities
+        """
+        candidates = entities
+        if class_filter:
+            candidates = self.find_entities_by_class(entities, class_filter)
+
+        if not candidates:
+            return None
+
+        def distance(e: DetectedEntity) -> float:
+            dx = float(e.center[0] - point[0])
+            dy = float(e.center[1] - point[1])
+            return math.sqrt(dx * dx + dy * dy)
+
+        return min(candidates, key=distance)
+
+
+# Singleton instance for easy access
+_instance: EntityDetector | None = None
+
+
+def resolve_model_path(model_name: str | None = None) -> str | None:
+    """Resolve a model name to a weights file in the bundled models directory.
+
+    The served version is configured in `apps/agent/src/config.py`
+    (`detection_model` / AOE2_DETECTION_MODEL) — that is the single source of
+    truth, passed down here as `model_name`. Callers without access to the
+    agent config (tests, the remote-detector local fallback) pass no name and
+    get the *highest-versioned* `aoe2_yolo_v*` weights present, so a stale
+    hardcoded default can never silently resolve an old model again.
+
+    ONNX is preferred over PyTorch (the ARM64 deploy path). Returns None when
+    no matching weights exist (e.g. remote-only deploys where models are
+    gitignored).
+    """
+    models_dir = Path(__file__).parent / "models"
+    if model_name:
+        for ext in ("onnx", "pt"):
+            path = models_dir / f"{model_name}.{ext}"
+            if path.exists():
+                return str(path)
+        return None
+
+    def _version(path: Path) -> int:
+        stem_version = path.stem.rsplit("_v", 1)[-1]
+        return int(stem_version) if stem_version.isdigit() else -1
+
+    candidates = [p for p in models_dir.glob("aoe2_yolo_v*") if p.suffix in (".onnx", ".pt")]
+    if not candidates:
+        return None
+    # Highest version wins; at equal version ONNX beats PyTorch.
+    best = max(candidates, key=lambda p: (_version(p), p.suffix == ".onnx"))
+    return str(best)
+
+
+def get_detector(
+    model_path: str | None = None,
+    use_mock: bool = False,
+    imgsz: int = 1280,
+    use_sahi: bool = True,
+    model_name: str | None = None,
+) -> EntityDetector:
+    """Get or create the singleton detector instance.
+
+    `model_name` names bundled weights (e.g. `"aoe2_yolo_v9"`) — the agent
+    passes `config.detection_model` here so the served version has one source
+    of truth. Without a name or explicit `model_path`, the newest bundled
+    `aoe2_yolo_v*` weights are used (see `resolve_model_path`).
+
+    `use_sahi=False` makes `detect()` run a single full-image pass instead of
+    SAHI tiling — required for models whose training resolution doesn't match
+    the SAHI tile scale (see EntityDetector docstring / testing/evaluate_real.py).
+    """
+    global _instance
+    if _instance is None:
+        if model_path is None:
+            model_path = _resolve_or_substitute(model_name)
+        _instance = EntityDetector(
+            model_path=model_path, use_mock=use_mock, imgsz=imgsz, use_sahi=use_sahi
+        )
+    return _instance
+
+
+def _resolve_or_substitute(model_name: str | None) -> str:
+    """Weights path for `model_name`: resolved, substituted (loudly), or missing.
+
+    Substitution: the configured model isn't bundled here (weights are
+    gitignored; git pull never ships them) — use the newest bundled weights
+    rather than degrading to mock, but say so LOUDLY: a silent substitution is
+    how a v5 fallback served for a v9 config (2026-07-11 run review, F-5).
+    """
+    resolved = resolve_model_path(model_name)
+    if resolved is not None:
+        return resolved
+    if model_name:
+        substitute = resolve_model_path()
+        if substitute is not None:
+            logger.warning(
+                "configured model %r not found in bundled weights; "
+                "substituting %s — copy the configured weights here if this "
+                "host should serve them",
+                model_name,
+                Path(substitute).name,
+            )
+            return substitute
+    # Keep a deterministic (missing) path so EntityDetector's missing-model
+    # handling degrades to mock with a warning. The name is a placeholder, not
+    # a version — never hardcode a served version here (config.py owns that).
+    missing = model_name or "aoe2_yolo_missing"
+    return str(Path(__file__).parent / "models" / f"{missing}.onnx")

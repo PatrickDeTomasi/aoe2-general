@@ -1,0 +1,79 @@
+"""Unit tests for villager job inference.
+
+Pure functions over fake entity dicts — no detector / tracker / pyautogui.
+"""
+
+from __future__ import annotations
+
+from gameplay_agent.villager_roles import (
+    IDLE,
+    VillagerRoleModel,
+    infer_jobs,
+    job_counts,
+    workers_of,
+)
+
+from tests.factories import make_entity as _ent
+
+# ---------------------------------------------------------------------------
+# Job inference
+# ---------------------------------------------------------------------------
+
+
+def test_infer_jobs_by_proximity() -> None:
+    entities = [
+        _ent("tree", (100, 100)),
+        _ent("villager", (110, 110), "villager_0"),  # on the tree → wood
+        _ent("sheep", (900, 900)),
+        _ent("villager", (905, 905), "villager_1"),  # on the sheep → food
+        _ent("villager", (500, 500), "villager_2"),  # near nothing → idle
+    ]
+    jobs = infer_jobs(entities)
+    assert jobs == {"villager_0": "wood", "villager_1": "food", "villager_2": IDLE}
+
+
+def test_mining_camp_tags_gold() -> None:
+    entities = [_ent("mining_camp", (0, 0)), _ent("villager", (20, 20), "v")]
+    assert infer_jobs(entities)["v"] == "gold"
+
+
+def test_job_counts_includes_zero_kinds() -> None:
+    counts = job_counts({"a": "wood", "b": "wood", "c": "food"})
+    assert counts["wood"] == 2
+    assert counts["food"] == 1
+    assert counts["gold"] == 0 and counts["stone"] == 0 and counts[IDLE] == 0
+
+
+def test_role_model_smooths_single_frame_flip() -> None:
+    model = VillagerRoleModel(window=5)
+    wood_frame = [_ent("tree", (100, 100)), _ent("villager", (110, 110), "v")]
+    food_frame = [_ent("sheep", (100, 100)), _ent("villager", (110, 110), "v")]
+    for _ in range(3):
+        model.update(wood_frame)
+    model.update(food_frame)  # one noisy frame
+    # Majority over the window is still wood — the flip doesn't win.
+    assert model.update(wood_frame)["v"] == "wood"
+
+
+def test_role_model_forgets_vanished_villager() -> None:
+    model = VillagerRoleModel()
+    model.update([_ent("tree", (0, 0)), _ent("villager", (10, 10), "v")])
+    model.update([_ent("tree", (0, 0))])  # villager gone
+    # The vanished villager's wood tag is dropped, not counted as a ghost.
+    assert model.counts().get("wood", 0) == 0
+    assert model.update([]) == {}
+
+
+# ---------------------------------------------------------------------------
+# Workers of one job
+# ---------------------------------------------------------------------------
+
+
+def test_workers_of_a_job_are_the_villagers_by_its_resource() -> None:
+    entities = [
+        _ent("tree", (100, 100)),
+        _ent("villager", (110, 110), "chopping"),
+        _ent("sheep", (600, 600)),
+        _ent("villager", (610, 610), "herding"),
+    ]
+    assert workers_of(entities, "wood") == {"chopping"}

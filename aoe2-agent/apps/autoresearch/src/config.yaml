@@ -1,0 +1,42 @@
+# Autoresearch configuration
+
+# Game settings
+game:
+  time_budget: 1200        # seconds per game (20 min)
+  max_iterations: null     # turn limit (null = use time_budget only)
+
+# Prompt optimization loop
+prompt_loop:
+  enabled: true
+  epsilon: 0.02            # accept if score >= best - epsilon
+  max_line_changes: 5      # max lines the mutator can change
+  mutator_model: "gpt-6-luna"  # cheap model for mutations
+  # Successive-halving tournament (the prompt loop). Documented defaults; pass
+  # them on the CLI: --n-candidates 3 --halving-rounds 2 --keep-fraction 0.5
+  # --games-budget 6. Games are human-started and sequential, so a tournament
+  # costs ~5 supervised games per accepted change.
+  n_candidates: 3          # candidate edits in round 1
+  halving_rounds: 2        # number of halving rounds
+  keep_fraction: 0.5       # top fraction kept each round
+  games_budget: 6          # hard cap on total games per tournament
+
+# Context tuning loop
+context_loop:
+  enabled: false           # Phase 2
+  turns_per_test: 50       # turns per A/B test segment
+
+# Strategy mining loop
+strategy_loop:
+  enabled: false           # Phase 2
+  games_between_analysis: 3
+
+# Scoring weights
+scoring:
+  survival_weight: 0.30
+  population_weight: 0.25
+  age_weight: 0.20
+  economy_weight: 0.15
+  action_success_weight: 0.10
+  max_survival_seconds: 1200
+  max_population: 50
+  max_food: 5000

@@ -1,0 +1,789 @@
+"""Where a frame comes from, and where an action goes.
+
+Two seams, so the clocks are not welded to one environment: the real game behind
+them here, `world_sim` behind them in plan 5.3, lists behind them in a test.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Protocol, TypeAlias
+
+import numpy as np
+import structlog
+
+from .. import attack_warning, scoreboard, wonder
+from ..camera_motion import (
+    MOBILE_CLASSES,
+    MotionLimits,
+    analysis_pixels,
+    cursor_exclusions,
+    estimate_motion,
+)
+from ..config import config
+from ..detection_phase import DetectionBusyError, detect_frame, summarize_frame, takes_pixels
+from ..detector_scale import DetectorScale, frame_image, restore, shrunk_jpeg
+from ..entity_snapshot import snapshot_entities
+from ..entity_utils import build_entity_summary
+from ..executor import execute_actions
+from ..minimap import far_dots, read_minimap
+from ..providers.strategist import read_hud_pixels
+from ..resource_ocr import (
+    calibration_for,
+    read_selection_name_pixels,
+    role_as_class,
+    villager_job,
+)
+from ..screen import NativeCapture, capture_native, capture_parts
+from ..tracking import Tracking, make_tracking
+from ..turn_timing import TickTimings
+from ..window import get_game_window_rect
+from .snapshot import FramePipe, Perception, SpatialRefresh
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from pathlib import Path
+
+    from detection.inference.detector import EntityDetector
+    from detection.inference.ownership import Owner
+    from detection.inference.remote_detector import RemoteDetector
+
+    from ..diagnostic_writer import DiagnosticWriter
+    from ..entity_snapshot import EntitySnapshot
+    from ..executor import ActionLedger, ActionResult
+    from ..game_profile import GameProfile
+    from ..models import Action
+    from ..overlay import DetectionOverlay
+    from ..players import PlayerGroup
+    from ..resource_ocr import Calibration, ResourceReadings
+    from ..temporal_entities import PreparedDetection
+
+    # Mirrors `detection_phase.Detector` — local weights or the remote server.
+    Detector: TypeAlias = EntityDetector | RemoteDetector
+
+log = structlog.stdlib.get_logger()
+
+# Frames between screenshot saves. Saving every frame was affordable at ~10 s
+# per turn; the perceive loop runs far more often, and the write blocks it.
+_SCREENSHOT_SAMPLE = 10
+# A dependent click cannot wait indefinitely for fresh spatial evidence.
+_REFRESH_TIMEOUT = 6.0
+
+
+def frame_refresh(
+    frames: FramePipe, *, selection_only: bool = False, skip_selection: bool = False
+) -> Callable[[], Awaitable[bool]]:
+    """Wait for a post-input view, optionally skipping detection or the selection read."""
+
+    async def refresh() -> bool:
+        asked = time.monotonic()
+        request = frames.request_spatial_refresh(
+            selection_only=selection_only, skip_selection=skip_selection
+        )
+        try:
+            result = await asyncio.wait_for(request, timeout=_REFRESH_TIMEOUT)
+        except TimeoutError:
+            log.warning("frame_refresh_timed_out", seconds=_REFRESH_TIMEOUT)
+            return False
+        finally:
+            frames.clear_spatial_refresh(request)
+        # Not `<=`: Windows' clock moves in 15.6 ms steps, and the capture was asked for
+        # after `asked`, so one in the same step is new. That refused 18 good views in a game.
+        if result.captured_at < asked or not result.spatial_valid:
+            log.warning(
+                "frame_refresh_rejected",
+                reason="old_capture" if result.captured_at < asked else "input_changed",
+                input_revision=result.input_revision,
+            )
+            return False
+        log.info(
+            "frame_refresh_completed",
+            waited_ms=round((time.monotonic() - asked) * 1000),
+            input_revision=result.input_revision,
+        )
+        return True
+
+    return refresh
+
+
+@dataclass(frozen=True, slots=True)
+class Sighting:
+    """One perception pass. Ownership rides alongside the frame because only the
+    alarm check reads it, and re-classifying cost 15 s (run 2026-08-20)."""
+
+    frame: Perception
+    ownership: Mapping[str, tuple[Owner, float]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ownership", MappingProxyType(dict(self.ownership)))
+
+
+@dataclass(frozen=True, slots=True)
+class StreamCapture:
+    pixels: NativeCapture
+    capture_id: int
+    input_revision: int
+    camera_revision: int
+    camera_command_revision: int
+    economic_revision: int
+    selection_revision: int
+
+
+@dataclass(frozen=True, slots=True)
+class RawSpatial:
+    """Worker result only; publishing owns camera and track state changes."""
+
+    capture: StreamCapture
+    screenshot: bytes
+    prepared: tuple[PreparedDetection, ...]
+    analysis: bytes
+    ownership: Mapping[str, tuple[Owner, float]]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ownership", MappingProxyType(dict(self.ownership)))
+
+    @property
+    def entities(self) -> tuple[EntitySnapshot, ...]:
+        return tuple(item.entity for item in self.prepared)
+
+
+class FrameSource(Protocol):
+    """Perception, whatever is behind it."""
+
+    async def capture(self, tick: int, timings: TickTimings) -> Sighting:
+        """One frame. Records its own `capture`/`ocr`/`detect` phases."""
+        ...
+
+    async def capture_hud(self, tick: int, timings: TickTimings) -> Sighting | None:
+        """A quick HUD-only observation, when supported by this source."""
+        ...
+
+    async def capture_spatial(
+        self, timings: TickTimings, *, selection_only: bool = False, skip_selection: bool = False
+    ) -> SpatialRefresh:
+        """Capture after input; skip detection, or the selected-unit read."""
+        ...
+
+    def close(self) -> None:
+        """Release whatever the source owns. Never raises."""
+        ...
+
+
+class Actuator(Protocol):
+    """Action, whatever is behind it."""
+
+    async def execute(self, actions: Sequence[Action | dict[str, object]]) -> list[ActionResult]:
+        """Run the actions in order and report what each one did."""
+        ...
+
+
+# Pixels around the read boxes that belong to them, such as an age-up's progress bar.
+_PANEL_MARGIN = 8
+
+
+def panel_boxes(calibration: Calibration, width: int) -> list[tuple[int, int, int, int]]:
+    """The strip with the resource bar and the box with the selected thing's name."""
+    fields = calibration.field_rects()
+    names = [fields[name] for name in ("selection_name", "selection") if name in fields]
+    bar = [box for name, box in fields.items() if name not in ("selection_name", "selection")]
+    if not names or not bar:
+        return []
+    m = _PANEL_MARGIN
+    return [
+        (0, 0, width, max(box[3] for box in bar) + m),
+        (
+            min(box[0] for box in names) - m, min(box[1] for box in names) - m,
+            max(box[2] for box in names) + m, max(box[3] for box in names) + m,
+        ),
+    ]
+
+
+def _prepare_spatial(
+    capture: NativeCapture, entities: tuple[EntitySnapshot, ...], tracking: Tracking
+) -> tuple[bytes, tuple[PreparedDetection, ...], float, float]:
+    """Prepare camera and appearance evidence off the event loop."""
+    pixels = capture.pixels()
+    analysis_started = time.perf_counter()
+    analysis = analysis_pixels(capture.rgb, capture.width, capture.height, MotionLimits())
+    appearance_started = time.perf_counter()
+    prepared = tracking.prepare(entities, pixels)
+    return (
+        analysis.tobytes(),
+        prepared,
+        (appearance_started - analysis_started) * 1000,
+        (time.perf_counter() - appearance_started) * 1000,
+    )
+
+
+async def _timed_jpeg(pixels: NativeCapture) -> tuple[bytes, float]:
+    """The capture's JPEG, and how long encoding it took in milliseconds."""
+    started = time.monotonic()
+    jpeg = await asyncio.to_thread(pixels.jpeg)
+    return jpeg, (time.monotonic() - started) * 1000
+
+
+class GameSource:
+    """The real game: mss, YOLO and local OCR."""
+
+    def __init__(
+        self,
+        detector: Detector | None = None,
+        overlay: DetectionOverlay | None = None,
+        screenshots_dir: Path | None = None,
+        ledger: ActionLedger | None = None,
+        profile: GameProfile | None = None,
+        writer: DiagnosticWriter | None = None,
+    ) -> None:
+        self._detector = detector
+        self._overlay = overlay
+        self._screenshots_dir = screenshots_dir
+        self._ledger = ledger
+        self._profile = profile
+        self._writer = writer
+        self._inference_lock = asyncio.Lock()
+        self._overlay_lock = asyncio.Lock()
+        self._tracking = make_tracking()
+        self._history = self._tracking.tracker
+        self._scale = DetectorScale()
+        self._last_analysis: np.ndarray | None = None
+        self._last_camera_command_revision = -1
+        self._last_geometry: tuple[int, int, tuple[int, int, int, int] | None] | None = None
+        self._last_spatial_at = -1.0
+        self._last_moving_boxes: tuple[tuple[float, float, float, float], ...] = ()
+        self._capture_id = 0
+        # The last whole frame, which a look at the panel alone is laid over.
+        self._last_pixels: NativeCapture | None = None
+        self._published_spatial = 0
+        self._discarded_busy = 0
+        self._discarded_camera = 0
+        self._discarded_late = 0
+        self._camera_resets = 0
+        self._camera_pans = 0
+
+    def _grab_panel(self, after: float) -> NativeCapture:
+        """The resource bar and the selected thing's name, over the last whole frame.
+
+        What a purchase needs is in these two; the rest of the frame is only context for
+        a saved picture. The whole frame where they can't be captured alone.
+        """
+        base = self._last_pixels
+        calibration = None if base is None else calibration_for(base.width, base.height)
+        boxes = () if base is None or calibration is None else panel_boxes(calibration, base.width)
+        parts = capture_parts(boxes, base=base, after=after) if boxes else None
+        return capture_native(after=after) if parts is None else parts
+
+    async def capture_stream(
+        self, *, after: float | None = None, panel_only: bool = False
+    ) -> StreamCapture:
+        started_at = time.monotonic()
+        async with self._overlay_lock:
+            if self._overlay:
+                self._overlay.hide()
+            # Read before the capture: an input sent meanwhile may not show in it yet.
+            # Read after, a bar drawn before a purchase passed for one drawn after it.
+            ledger = self._ledger
+            revisions = (
+                ledger.input_revision if ledger else 0,
+                ledger.camera_revision if ledger else 0,
+                ledger.camera_command_revision if ledger else 0,
+                ledger.economic_revision if ledger else 0,
+                ledger.selection_revision if ledger else 0,
+            )
+            if panel_only and after is not None:
+                pixels = await asyncio.to_thread(self._grab_panel, after)
+            else:
+                pixels = await asyncio.to_thread(capture_native, after=after)
+        log.debug(
+            "native_capture_completed",
+            capture_ms=round((time.monotonic() - started_at) * 1000, 1),
+            captured_at=pixels.captured_at,
+        )
+        self._last_pixels = pixels
+        self._capture_id += 1
+        return StreamCapture(pixels, self._capture_id, *revisions)
+
+    async def read_stream_hud(self, capture: StreamCapture, tick: int) -> Sighting | None:
+        timings = TickTimings()
+        readings, minimap = await asyncio.gather(
+            self._hud(capture.pixels, tick, timings), self._minimap(capture.pixels, timings)
+        )
+        ledger = self._ledger
+        if ledger is not None and capture.economic_revision != ledger.economic_revision:
+            log.info("hud_result_discarded", capture_id=capture.capture_id, reason="economic_input")
+            return None
+        return Sighting(
+            Perception(
+                hud_readings=readings,
+                minimap=minimap,
+                width=capture.pixels.width,
+                height=capture.pixels.height,
+                input_revision=capture.input_revision,
+                camera_revision=capture.camera_revision,
+                economic_revision=capture.economic_revision,
+                captured_at=capture.pixels.captured_at,
+                hud_captured_at=capture.pixels.captured_at,
+                tick=tick,
+                hud_only=True,
+                spatial_valid=False,
+                capture_id=capture.capture_id,
+                hud_capture_id=capture.capture_id,
+                window_rect=capture.pixels.window_rect,
+            )
+        )
+
+    async def detect_stream(self, capture: StreamCapture, tick: int) -> RawSpatial | None:
+        """Run one detector call without touching published camera or track state."""
+        raw, _screenshot = await self._detect_with_screenshot(capture, tick)
+        return raw
+
+    async def _detect_with_screenshot(
+        self, capture: StreamCapture, tick: int
+    ) -> tuple[RawSpatial | None, bytes]:
+        """Retain the request JPEG even when the detector is temporarily busy."""
+        del tick
+        async with self._inference_lock:
+            pixels = capture.pixels
+            # The JPEG is kept for samples and evidence. An in-process detector reads
+            # pixels, so it is encoded alongside detection; the HTTP detector sends it.
+            encoding = asyncio.create_task(_timed_jpeg(pixels))
+            request = None if takes_pixels(self._detector) else (await encoding)[0]
+            detect_started = time.monotonic()
+            try:
+                entities = await self._detect(request, pixels.pixels())
+            except DetectionBusyError:
+                self._discarded_busy += 1
+                log.info("spatial_result_discarded", capture_id=capture.capture_id, reason="busy")
+                return None, (await encoding)[0]
+            detector_ms = (time.monotonic() - detect_started) * 1000
+            if self._ledger is not None:
+                self._ledger.note_detector_time(detector_ms / 1000)
+            screenshot, encode_ms = await encoding
+            analysis, prepared, analysis_ms, appearance_ms = await asyncio.to_thread(
+                _prepare_spatial, pixels, entities, self._tracking
+            )
+            analyzed_at = time.monotonic()
+            _summary, ownership = await summarize_frame(
+                entities, screenshot, profile=self._profile, rgb_pixels=pixels.pixels()
+            )
+            log.info(
+                "spatial_worker_latency",
+                capture_id=capture.capture_id,
+                encode_ms=round(encode_ms, 1),
+                detector_ms=round(detector_ms, 1),
+                analysis_ms=round(analysis_ms, 1),
+                appearance_ms=round(appearance_ms, 1),
+                ownership_ms=round((time.monotonic() - analyzed_at) * 1000, 1),
+            )
+            return RawSpatial(capture, screenshot, prepared, analysis, ownership), screenshot
+
+    async def integrate_spatial(self, raw: RawSpatial) -> Sighting | None:
+        """Publish a worker result only if its capture still matches this view."""
+        capture = raw.capture
+        pixels = capture.pixels
+        ledger = self._ledger
+        if ledger is not None and ledger.camera_command_revision != capture.camera_command_revision:
+            self._discarded_camera += 1
+            log.info(
+                "spatial_result_discarded", capture_id=capture.capture_id, reason="camera_input"
+            )
+            return None
+        if not self._history.accepts(capture.capture_id, pixels.captured_at):
+            self._discarded_late += 1
+            log.info(
+                "spatial_result_discarded", capture_id=capture.capture_id, reason="older_capture"
+            )
+            return None
+        async with self._overlay_lock:
+            # Capture and overlay cannot overlap; recheck after acquiring the lock.
+            if (
+                ledger is not None
+                and ledger.camera_command_revision != capture.camera_command_revision
+            ):
+                self._discarded_camera += 1
+                return None
+            geometry = (pixels.width, pixels.height, pixels.window_rect)
+            # A slow frame is no reason to reset: the motion estimate compares the
+            # two views and resets when they don't align, and the tracker stretches
+            # its lifetimes over slow frames. Resetting on any gap over 1 s cost
+            # every track ID 58 times in a 6-minute Mac game, with the camera still.
+            reset = (
+                self._last_geometry != geometry
+                or self._last_camera_command_revision != capture.camera_command_revision
+            )
+            previous = None if reset else self._last_analysis
+            limits = MotionLimits()
+            analysis = np.frombuffer(raw.analysis, dtype=np.float32).reshape(
+                (limits.analysis_height, limits.analysis_width)
+            )
+            current_moving_boxes = tuple(
+                item.bbox
+                for item in raw.entities
+                if item.class_name in MOBILE_CLASSES and item.bbox is not None
+            )
+            cursor_box = cursor_exclusions(pixels.cursor, limits)
+            camera_started = time.monotonic()
+            motion = estimate_motion(
+                previous,
+                analysis,
+                full_size=(pixels.width, pixels.height),
+                limits=limits,
+                excluded_boxes=(*self._last_moving_boxes, *current_moving_boxes, *cursor_box),
+            )
+            camera_ms = (time.monotonic() - camera_started) * 1000
+            self._camera_resets += motion.kind == "reset"
+            self._camera_pans += motion.kind == "pan"
+            if motion.kind != "stable" and self._last_spatial_at >= 0 and ledger is not None:
+                ledger.camera_revision += 1
+                ledger.spatial_valid = False
+            revision = ledger.camera_revision if ledger else capture.camera_revision
+            association_started = time.monotonic()
+            aligned = self._history.observe(
+                raw.prepared,
+                capture_id=capture.capture_id,
+                captured_at=pixels.captured_at,
+                camera_revision=revision,
+                motion=motion,
+            )
+            association_ms = (time.monotonic() - association_started) * 1000
+            self._last_analysis = analysis
+            self._last_camera_command_revision = capture.camera_command_revision
+            self._last_geometry = geometry
+            self._last_spatial_at = pixels.captured_at
+            self._last_moving_boxes = current_moving_boxes
+            fresh_raw = (item for item in raw.entities if item.bbox is not None)
+            ownership = {
+                current.id: raw.ownership[detected.id]
+                for current, detected in zip(aligned, fresh_raw, strict=True)
+                if detected.id in raw.ownership
+            }
+            summary = build_entity_summary(list(aligned), ownership_results=ownership)
+            if self._overlay:
+                self._overlay.show(aligned, get_game_window_rect())
+            self._published_spatial += 1
+            if self._published_spatial % _SCREENSHOT_SAMPLE == 0:
+                self._save_sample(raw.screenshot, capture.capture_id)
+            log.info(
+                "fresh_detection_published",
+                capture_id=capture.capture_id,
+                count=len(aligned),
+                motion=motion.kind,
+                age_ms=round((time.monotonic() - pixels.captured_at) * 1000),
+                camera_ms=round(camera_ms, 1),
+                association_ms=round(association_ms, 1),
+                candidate_ms=round(self._history.last_candidate_ms, 1),
+                matching_ms=round(self._history.last_matching_ms, 1),
+            )
+            return Sighting(
+                Perception(
+                    screenshot=raw.screenshot,
+                    width=pixels.width,
+                    height=pixels.height,
+                    entities=aligned,
+                    entity_summary=summary,
+                    input_revision=capture.input_revision,
+                    camera_revision=revision,
+                    economic_revision=capture.economic_revision,
+                    selection_revision=capture.selection_revision,
+                    spatial_captured_at=pixels.captured_at,
+                    captured_at=pixels.captured_at,
+                    tick=capture.capture_id,
+                    capture_id=capture.capture_id,
+                    spatial_capture_id=capture.capture_id,
+                    window_rect=pixels.window_rect,
+                ),
+                ownership,
+            )
+
+    async def capture_hud(self, tick: int, timings: TickTimings) -> Sighting | None:
+        """Publish economic facts before the more expensive full detector pass."""
+        ledger = self._ledger
+        revision = ledger.input_revision if ledger is not None else 0
+        camera_revision = ledger.camera_revision if ledger is not None else 0
+        economic_revision = ledger.economic_revision if ledger is not None else 0
+        pixels = await self._screen(timings)
+        screenshot = await asyncio.to_thread(pixels.jpeg)
+        hud_readings, minimap = await asyncio.gather(
+            self._hud(pixels, tick, timings), self._minimap(pixels, timings)
+        )
+        valid = ledger is None or ledger.economic_revision == economic_revision
+        if not valid:
+            return None
+        return Sighting(
+            Perception(
+                screenshot=screenshot,
+                width=pixels.width,
+                height=pixels.height,
+                hud_readings=hud_readings,
+                minimap=minimap,
+                tick=tick,
+                captured_at=pixels.captured_at,
+                input_revision=revision,
+                camera_revision=camera_revision,
+                economic_revision=economic_revision,
+                spatial_valid=False,
+                hud_only=True,
+            )
+        )
+
+    async def capture(self, tick: int, timings: TickTimings) -> Sighting:
+        ledger = self._ledger
+        revision = ledger.input_revision if ledger is not None else 0
+        camera_revision = ledger.camera_revision if ledger is not None else 0
+        economic_revision = ledger.economic_revision if ledger is not None else 0
+        pixels = await self._screen(timings)
+        screenshot = await asyncio.to_thread(pixels.jpeg)
+        hud_readings, minimap, entity_result = await asyncio.gather(
+            self._hud(pixels, tick, timings),
+            self._minimap(pixels, timings),
+            self._entities(screenshot, timings, pixels.pixels()),
+        )
+        entities, entity_summary, ownership = entity_result
+        spatial_valid = ledger is None or ledger.camera_revision == camera_revision
+        return Sighting(
+            frame=Perception(
+                screenshot=screenshot,
+                width=pixels.width,
+                height=pixels.height,
+                entities=tuple(entities),
+                entity_summary=entity_summary,
+                hud_readings=hud_readings,
+                minimap=minimap,
+                tick=tick,
+                captured_at=pixels.captured_at,
+                input_revision=revision,
+                camera_revision=camera_revision,
+                economic_revision=economic_revision,
+                spatial_valid=spatial_valid,
+            ),
+            ownership=ownership,
+        )
+
+    async def capture_spatial(
+        self, timings: TickTimings, *, selection_only: bool = False, skip_selection: bool = False
+    ) -> SpatialRefresh:
+        """One native post-input capture; a requested detector refresh has priority.
+
+        `skip_selection` skips the selected-unit read (RapidOCR): published boxes are
+        as old as the slowest lane, and it spiked to 947 ms live. The resource bar
+        is still read; a placement needs its wood baseline. The frame is drawn after
+        this call starts, so after the input that asked for it. A detector pass already
+        running is waited for before the capture, not after: queued behind it, the view
+        was up to 2.6 s old when published, too old to click a villager.
+        """
+        if not selection_only:
+            async with self._inference_lock:
+                pass
+        capture = await self.capture_stream(after=time.monotonic(), panel_only=selection_only)
+        pixels = capture.pixels
+        calibration = calibration_for(pixels.width, pixels.height)
+
+        async def selected() -> str | None:
+            if calibration is None:
+                return None
+            return await asyncio.to_thread(read_selection_name_pixels, pixels.pixels(), calibration)
+
+        if selection_only:
+            hud_readings, selected_name = await asyncio.gather(
+                self._hud(pixels, 0, timings), selected()
+            )
+            # A picture is only worth its time where a failure may need explaining.
+            screenshot = b"" if selected_name else await asyncio.to_thread(pixels.jpeg)
+            entities: tuple[EntitySnapshot, ...] | None = None
+            sighting: Sighting | None = None
+            observed_camera_revision = capture.camera_revision
+        else:
+            if skip_selection:
+                selected_name = None
+                hud_readings, (raw, screenshot) = await asyncio.gather(
+                    self._hud(pixels, 0, timings), self._detect_with_screenshot(capture, 0)
+                )
+            else:
+                hud_readings, selected_name, detected = await asyncio.gather(
+                    self._hud(pixels, 0, timings),
+                    selected(),
+                    self._detect_with_screenshot(capture, 0),
+                )
+                raw, screenshot = detected
+            sighting = await self.integrate_spatial(raw) if raw is not None else None
+            entities = snapshot_entities(sighting.frame.entities) if sighting is not None else None
+            if sighting is not None:
+                sighting = Sighting(
+                    replace(
+                        sighting.frame,
+                        hud_readings=hud_readings,
+                        hud_captured_at=pixels.captured_at,
+                        hud_capture_id=capture.capture_id,
+                    ),
+                    sighting.ownership,
+                )
+            observed_camera_revision = (
+                sighting.frame.camera_revision if sighting is not None else capture.camera_revision
+            )
+        selected_unit = role_as_class(selected_name)
+        spatial_valid = self._ledger is None or (
+            self._ledger.camera_revision == observed_camera_revision
+        )
+        if entities is None and not selection_only:
+            spatial_valid = False
+        log.info(
+            "spatial_refresh_captured",
+            entity_count=len(entities) if entities is not None else 0,
+            input_revision=capture.input_revision,
+            spatial_valid=spatial_valid,
+            selected_unit=selected_unit,
+            selected_name=selected_name,
+            selection_only=selection_only,
+        )
+        return SpatialRefresh(
+            captured_at=pixels.captured_at,
+            input_revision=capture.input_revision,
+            spatial_valid=spatial_valid,
+            hud_readings=hud_readings,
+            selected_unit=selected_unit,
+            selected_job=villager_job(selected_name),
+            selected_name=selected_name,
+            screenshot=screenshot,
+            entities=entities,
+            sighting=sighting,
+        )
+
+    async def _screen(self, timings: TickTimings) -> NativeCapture:
+        """Grab the frame. The overlay hides first, so it stays out of the shot."""
+        with timings.phase("capture"):
+            if self._overlay:
+                self._overlay.hide()
+            return await asyncio.to_thread(capture_native)
+
+    async def _hud(
+        self,
+        pixels: NativeCapture,
+        tick: int,
+        timings: TickTimings,
+    ) -> ResourceReadings:
+        """Read the resource bar, and show the OCR boxes it calibrated."""
+        with timings.phase("ocr"):
+            hud_readings, calib = await read_hud_pixels(
+                pixels.pixels(),
+                turn=tick,
+                full_size=(pixels.width, pixels.height),
+                mode="critical" if tick == 0 else "routine",
+            )
+        if self._overlay is not None and calib is not None:
+            self._overlay.set_ocr_fields(calib.field_rects())
+        return hud_readings
+
+    async def _minimap(
+        self, pixels: NativeCapture, timings: TickTimings
+    ) -> tuple[PlayerGroup, ...]:
+        """Find each player's groups on the minimap."""
+        with timings.phase("minimap"):
+            scoreboard.look(pixels.pixels())
+            attacker = await asyncio.to_thread(attack_warning.look, pixels.pixels())
+            if attacker is not None and self._ledger is not None:
+                self._ledger.base_watch.note_warning(pixels.captured_at, attacker)
+            pennants = await asyncio.to_thread(wonder.read, pixels.pixels())
+            if self._ledger is not None:
+                for new in self._ledger.wonder_watch.note(pennants, pixels.captured_at):
+                    log.warning(
+                        "victory_countdown", color=new.color, years=new.years, side=new.side,
+                        hostile=new.hostile, relics=new.relics, seconds=round(new.seconds_left(pixels.captured_at)),
+                    )
+            if (
+                self._ledger is not None
+                and self._ledger.wants_far_sheep()
+                and self._ledger.far_sheep.look_due(pixels.captured_at)
+            ):
+                dots = await asyncio.to_thread(far_dots, pixels.pixels())
+                self._ledger.far_sheep.look(dots, pixels.captured_at)
+            return await asyncio.to_thread(read_minimap, pixels.pixels())
+
+    async def _entities(
+        self, screenshot: bytes, timings: TickTimings, pixels: np.ndarray
+    ) -> tuple[list[EntitySnapshot], str, Mapping[str, tuple[Owner, float]]]:
+        """Detect, then tag ownership. Empty without a detector."""
+        with timings.phase("detect"):
+            entities = await self._detect_entities(screenshot, pixels)
+            entity_summary, ownership = await summarize_frame(
+                entities, screenshot, profile=self._profile, rgb_pixels=pixels
+            )
+        return entities, entity_summary, ownership
+
+    async def _detect_entities(self, screenshot: bytes, pixels: np.ndarray) -> list[EntitySnapshot]:
+        entities = list(await self._detect(screenshot, pixels))
+        if self._overlay is not None:
+            self._overlay.show(entities, get_game_window_rect())
+        return entities
+
+    async def _detect(
+        self, screenshot: bytes | None, pixels: np.ndarray
+    ) -> tuple[EntitySnapshot, ...]:
+        """Detect at the object size the detector learned; boxes come back in frame pixels.
+
+        An in-process detector gets the pixels. The HTTP detector gets `screenshot`,
+        or a freshly encoded frame when there is none or the frame must shrink.
+        """
+        detector = self._detector
+        if not detector:
+            return ()
+        scale = self._scale.scale
+        if takes_pixels(detector):
+            image = await asyncio.to_thread(frame_image, pixels, scale)
+            entities = await detect_frame(detector, image)
+        elif scale == 1.0 and screenshot is not None:
+            entities = await detect_frame(detector, screenshot)
+        else:
+            request = await asyncio.to_thread(shrunk_jpeg, pixels, scale, config.screenshot_quality)
+            entities = await detect_frame(detector, request)
+        if scale != 1.0:
+            entities = restore(entities, scale)
+        self._scale.observe(entities, (pixels.shape[1], pixels.shape[0]))
+        return entities
+
+    def _save_sample(self, screenshot: bytes, tick: int) -> None:
+        """Write a sampled published detection using its existing JPEG."""
+        if not (config.save_screenshots and self._screenshots_dir):
+            return
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        path = self._screenshots_dir / f"{stamp}_{tick:05d}.jpg"
+        if self._writer is None:
+            log.warning("diagnostic_write_dropped", kind="sample", reason="writer_unavailable")
+            return
+        self._writer.submit(path, screenshot)
+
+    def close(self) -> None:
+        log.info(
+            "perception_stream_summary",
+            captured=self._capture_id,
+            published_spatial=self._published_spatial,
+            discarded_busy=self._discarded_busy,
+            discarded_camera=self._discarded_camera,
+            discarded_late=self._discarded_late,
+            camera_resets=self._camera_resets,
+            camera_pans=self._camera_pans,
+        )
+        if self._overlay:
+            self._overlay.close()
+
+    async def aclose(self) -> None:
+        """Release the overlay and remote HTTP connection after workers drain."""
+        self.close()
+        if self._detector is None:
+            return
+        from detection.inference.remote_detector import RemoteDetector
+
+        if isinstance(self._detector, RemoteDetector):
+            await self._detector.close()
+
+
+class GameActuator:
+    """The real game: synthetic mouse and keyboard through pyautogui."""
+
+    async def execute(self, actions: Sequence[Action | dict[str, object]]) -> list[ActionResult]:
+        return await execute_actions(actions)
+
+
+__all__ = ["Actuator", "FrameSource", "GameActuator", "GameSource", "Sighting"]

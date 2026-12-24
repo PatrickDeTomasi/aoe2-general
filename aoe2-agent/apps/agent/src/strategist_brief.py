@@ -1,0 +1,255 @@
+"""The facts the strategist plans from: the situation, the gap to the next age, and the rules.
+
+Everything here is read from the agent's own records or the action catalog. None
+of it says what to do next; the strategist works that out from the objective.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from . import roster
+from .entity_utils import GATHER_CLASSES_BY_KIND, RESOURCE_KINDS
+from .policy.allocation import gatherable_kinds
+from .policy.army import unit_name, units_on_record
+from .policy.catalog import (
+    AGE_ORDER,
+    AGE_UPS,
+    BY_ID,
+    POPULATION_LIMIT,
+    PURCHASE_KINDS,
+    SPECS,
+    age_reached,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from .players import EnemySighting
+    from .policy.catalog import ActionSpec, Cost, Resource
+    from .policy.state import PolicyState
+    from .wonder import Countdown
+
+_UNREAD = "not read"
+
+
+def strategist_brief(state: PolicyState, recent_failures: Sequence[str]) -> str:
+    """The situation, the next age's gap, and the actions this age allows."""
+    sections = [
+        "## Situation (from the agent's records)",
+        *_situation_lines(state, recent_failures),
+        "",
+        "## Next age",
+        _age_gap_line(state),
+        "",
+        "## Actions the agent can take in this age",
+        *_rule_lines(state),
+    ]
+    return "\n".join(sections)
+
+
+def _situation_lines(state: PolicyState, recent_failures: Sequence[str]) -> list[str]:
+    lines = [
+        *(_countdown_line(countdown, state) for countdown in state.countdowns),
+        *(
+            f"The {over.color} player's victory countdown was STOPPED: nobody wins that way "
+            "now. Drop the goals made for it and balance the economy and army again."
+            for over in state.countdowns_over
+        ),
+        _civilization_line(state),
+        _villager_line(state),
+        _population_line(state),
+        _army_line(state),
+        _enemy_line(state),
+    ]
+    lines.append(f"Buildings standing: {_names(state.buildings_seen)}.")
+    lines.append(f"Researched: {_names(state.researched | state.research_purchases)}.")
+    if state.building_purchases:
+        lines.append(f"Paid for, not yet seen finished: {_names(state.building_purchases)}.")
+    unpaid = state.pending_buildings - state.building_purchases
+    if unpaid:
+        lines.append(f"Placed, payment not yet seen: {_names(unpaid)}.")
+    food_in_view = state.visible_classes & GATHER_CLASSES_BY_KIND["food"]
+    lines.append(f"Natural food in view (sheep, berries, ...): {_names(food_in_view)}.")
+    lines.append(
+        f"Resources the agent gathers in this age: {', '.join(gatherable_kinds(state.age))}."
+    )
+    if recent_failures:
+        lines.append("Recent failed actions: " + "; ".join(recent_failures) + ".")
+    return lines
+
+
+def _countdown_line(countdown: Countdown, state: PolicyState) -> str:
+    """Who wins by waiting, how soon, and what that means."""
+    color = countdown.color
+    minutes = countdown.seconds_left(state.captured_at) / 60
+    if not countdown.hostile:
+        return (
+            f"OUR SIDE WINS in about {minutes:.1f} minutes ({countdown.years} years): the "
+            f"{color} player's countdown runs. Guard the {'relics' if countdown.relics else 'Wonder'} "
+            "and keep the army at home."
+        )
+    how = (
+        "It holds every relic, in its Monasteries. Destroy the MONASTERIES that hold them "
+        "(there is no Wonder): one relic lost stops the countdown. Battering rams break "
+        "them fastest, and any soldiers can."
+        if countdown.relics
+        else "Destroy its WONDER. Battering rams and trebuchets break it fastest."
+    )
+    return (
+        f"THE {color.upper()} PLAYER WINS THE GAME in about {minutes:.1f} minutes "
+        f"({countdown.years} years). {how} Nothing matters as much, the base included: an "
+        f"`enemy` goal for {color} at priority 10, and all the money into soldiers and siege."
+    )
+
+
+def _civilization_line(state: PolicyState) -> str:
+    civilization = state.civilization
+    unit = civilization.unique_unit
+    if unit is None:
+        return f"Civilization: {civilization.name}."
+    return (
+        f"Civilization: {civilization.name}. Its castle trains its unique unit "
+        f"(train_unique_unit), the {unit.facts()}"
+    )
+
+
+def _villager_line(state: PolicyState) -> str:
+    if state.villagers is None:
+        return "Villagers: count not read."
+    jobs = ", ".join(f"{kind} {state.villager_jobs.get(kind, _UNREAD)}" for kind in RESOURCE_KINDS)
+    idle = "unknown" if state.idle_count is None else str(state.idle_count)
+    return f"Villagers: {state.villagers} ({jobs}, idle {idle})."
+
+
+def _population_line(state: PolicyState) -> str:
+    if not state.population_known:
+        return "Population: not read."
+    return (
+        f"Population: {state.population}/{state.population_cap}, "
+        f"with {state.pending_population} more in production. "
+        f"The game never allows more than {POPULATION_LIMIT}, villagers and army together."
+    )
+
+
+def _army_line(state: PolicyState) -> str:
+    if state.military is None:
+        return "Military units: not read."
+    free = max(POPULATION_LIMIT - state.population, 0)
+    texts = (
+        f"Military units: {state.military} (population minus villagers).",
+        f"{free} population slots are left before the limit.",
+        *_bought_texts(state),
+        _idle_army_text(state),
+    )
+    return " ".join(texts)
+
+
+def _bought_texts(state: PolicyState) -> tuple[str, ...]:
+    bought = units_on_record(state)
+    if not bought:
+        return ()
+    counts = ", ".join(f"{unit_name(unit, state)} {count}" for unit, count in bought.items())
+    return (f"Bought this game (losses not counted): {counts}.",)
+
+
+def _idle_army_text(state: PolicyState) -> str:
+    army = state.army
+    if army is None:
+        return "Whether soldiers are idle is not read yet."
+    checked = army.seconds_ago(state.captured_at)
+    if army.idle:
+        return f"Soldiers are idle (checked {checked} s ago)."
+    return f"No soldier was idle when last checked, {checked} s ago."
+
+
+def _enemy_line(state: PolicyState) -> str:
+    """Where each enemy is and how much of it is left, as the minimap shows it."""
+    if not state.enemies:
+        return f"{_players_text()}Enemies on the minimap: none seen."
+    places = "; ".join(_sighting_text(enemy) for enemy in state.enemies)
+    order = state.last_attack
+    if order is None:
+        return f"{_players_text()}Enemies on the minimap: {places}."
+    return (
+        f"{_players_text()}Enemies on the minimap: {places}. The army was last sent against "
+        f"{order.color} {order.seconds_ago(state.captured_at)} s ago, when {order.color} "
+        f"covered {order.target_area} minimap pixels."
+    )
+
+
+def _players_text() -> str:
+    """Teammates and enemies with their scores, once the score panel was read."""
+    who = roster.current()
+    if who is None:
+        return ""
+
+    def listed(players: tuple[roster.Player, ...]) -> str:
+        return ", ".join(f"{p.name} ({p.color}, score {p.score})" for p in players) or "none"
+
+    own = f"Your score: {who.own.score}. " if who.own else ""
+    # In these colours every enemy is red on the map, whatever the panel shows.
+    shared = "All enemies show red on the map. " if who.friend_or_foe else ""
+    return (
+        f"{own}Teammates, never to be attacked: {listed(who.of('ally'))}. "
+        f"Enemy players: {listed(who.of('enemy'))}. {shared}"
+    )
+
+
+def _sighting_text(enemy: EnemySighting) -> str:
+    place = "" if enemy.distance is None else f" {enemy.distance:.2f} map widths from your base"
+    return (
+        f"{enemy.color}{place}, {enemy.area} of the {enemy.peak_area} minimap pixels "
+        "it covered at most"
+    )
+
+
+def _age_gap_line(state: PolicyState) -> str:
+    age_up = AGE_UPS.get(state.age)
+    if not state.age_known or age_up is None:
+        return "No further age to reach." if state.age_known else "Current age not read."
+    spec = BY_ID[age_up.action_id]
+    costs = ", ".join(
+        f"{price} {kind} (have {_banked(state, kind)})"
+        for kind, price in state.civilization.cost_of(spec)
+    )
+    standing = state.buildings_seen & age_up.buildings
+    missing = max(age_up.buildings_needed - len(standing), 0)
+    verdict = "requirement met" if missing == 0 else f"{missing} more needed"
+    return (
+        f"{_next_age(state.age)} costs {costs}. It also needs any {age_up.buildings_needed} of "
+        f"{_names(age_up.buildings)}: {len(standing)} standing ({_names(standing)}), {verdict}."
+    )
+
+
+def _banked(state: PolicyState, kind: Resource) -> int | str:
+    return state.banked(kind) if kind in state.known_resources else _UNREAD
+
+
+def _next_age(age: str) -> str:
+    return AGE_ORDER[AGE_ORDER.index(age) + 1]
+
+
+def _rule_lines(state: PolicyState) -> list[str]:
+    """Each purchase of this age and before that the civilization offers, with its
+    price. With the age unread, the Dark Age's."""
+    return [
+        _rule_line(spec, state.civilization.cost_of(spec))
+        for spec in SPECS
+        if spec.kind in PURCHASE_KINDS
+        and (spec.age == "Dark Age" or age_reached(state.age, spec.age))
+        and state.civilization.offers(spec)
+    ]
+
+
+def _rule_line(spec: ActionSpec, cost: Cost) -> str:
+    price = ", ".join(f"{amount} {kind}" for kind, amount in cost) or "free"
+    needs = f"; needs {_names(spec.requires)}" if spec.requires else ""
+    return f"- {spec.id}: {price}{needs}."
+
+
+def _names(items: frozenset[str]) -> str:
+    return ", ".join(sorted(items)) or "none"
+
+
+__all__ = ["strategist_brief"]

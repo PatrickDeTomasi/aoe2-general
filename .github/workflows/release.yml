@@ -1,0 +1,25 @@
+name: Release
+
+# Pushing a tag such as v1.0.0 makes the ZIP that people download.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack what a player needs
+        run: |
+          git archive --format=tar --prefix=aoe2-general/ HEAD | tar x -C "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          rm -rf aoe2-general/.github aoe2-general/aoe2-agent/tests
+          zip -qr aoe2-general.zip aoe2-general
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/aoe2-general.zip" --repo "$GITHUB_REPOSITORY" --title "AoE2 General $GITHUB_REF_NAME" --generate-notes

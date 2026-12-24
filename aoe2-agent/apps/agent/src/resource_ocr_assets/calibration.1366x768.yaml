@@ -1,0 +1,22 @@
+# 1366x768 client area (AoE2 DE windowed on a 1920x1080 desktop, UI scale default).
+# From scripts/calibrate_resource_bar.py, then widened by hand so 4-digit values and
+# "150/200" still fit (each box runs up to the next resource icon).
+width: 1366
+height: 768
+template_dir: templates/1366x768
+fields:
+  wood: [37, 11, 75, 32]
+  food: [108, 11, 146, 32]
+  gold: [179, 11, 218, 32]
+  stone: [251, 11, 289, 32]
+  population: [322, 11, 368, 32]
+  age: [483, 7, 546, 35]
+  # Small counts, measured on a 4x zoom of a live frame.
+  wood_workers: [24, 25, 37, 37]
+  food_workers: [95, 25, 108, 37]
+  gold_workers: [166, 25, 179, 37]
+  stone_workers: [237, 25, 250, 37]
+  villagers: [308, 25, 321, 37]
+  idle_badge: [372, 11, 395, 33]
+  idle_count: [382, 25, 397, 37]
+count_scale: 2.5

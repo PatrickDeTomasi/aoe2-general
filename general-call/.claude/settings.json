@@ -1,0 +1,59 @@
+{
+  "model": "claude-sonnet-5-6",
+  "outputStyle": "General",
+  "enabledMcpjsonServers": [
+    "army"
+  ],
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "allow": [
+      "mcp__army__start_army",
+      "mcp__army__give_order",
+      "mcp__army__battle_report",
+      "mcp__army__new_plan",
+      "mcp__army__commander_plays",
+      "mcp__army__army_plays"
+    ],
+    "deny": [
+      "Bash",
+      "PowerShell",
+      "Edit",
+      "Write",
+      "NotebookEdit",
+      "Read",
+      "Glob",
+      "Grep",
+      "WebFetch",
+      "WebSearch",
+      "Agent",
+      "Skill",
+      "Monitor",
+      "SendMessage",
+      "ListAgents",
+      "Cron*",
+      "RemoteTrigger",
+      "Artifact*",
+      "mcp__claude*",
+      "mcp__plugin_*",
+      "EnterWorktree",
+      "ExitWorktree",
+      "SavePlugin",
+      "PushNotification",
+      "ScheduleWakeup",
+      "ReportFindings",
+      "TaskStop",
+      "McpTaskCheck",
+      "ToolSearch",
+      "ListMcpResourcesTool",
+      "ReadMcpResourceTool",
+      "ReadMcpResourceDirTool",
+      "mcp__Claude_*",
+      "mcp__ccd_*",
+      "mcp__computer*",
+      "mcp__scheduled*",
+      "mcp__remote*",
+      "mcp__mcp*"
+    ]
+  },
+  "effortLevel": "low"
+}

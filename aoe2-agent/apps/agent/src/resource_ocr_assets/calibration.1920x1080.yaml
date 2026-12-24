@@ -1,0 +1,28 @@
+# 1920x1080 fullscreen, default UI scale. Resource boxes from
+# scripts/calibrate_resource_bar.py, widened by hand up to the next icon so 4-digit
+# values and "150/200" fit; small counts measured on a 3x zoom of a live frame.
+width: 1920
+height: 1080
+template_dir: templates/1920x1080
+fields:
+  wood: [51, 16, 104, 44]
+  food: [152, 16, 204, 44]
+  gold: [252, 16, 304, 44]
+  stone: [352, 16, 404, 44]
+  population: [453, 16, 516, 44]
+  age: [680, 13, 766, 46]
+  # Where an age-up's red bar starts, right of the shield with the age's numeral.
+  age_bar: [628, 21, 633, 38]
+  wood_workers: [31, 35, 48, 50]
+  food_workers: [131, 35, 148, 50]
+  gold_workers: [231, 35, 248, 50]
+  stone_workers: [331, 35, 348, 50]
+  villagers: [421, 35, 448, 50]  # Room for three digits: 118 was read as 18.
+  idle_badge: [523, 12, 556, 42]
+  idle_count: [539, 29, 557, 43]
+  selection_name: [284, 914, 540, 943]
+count_scale: 2.0
+count_white_threshold: 150
+# Small-count digits as this HUD draws them (22 December frames). The shared bank scored
+# a true 4 or 0 at 0.27-0.46: "4" was never read live, and an idle 3 matched "1".
+count_template_dir: templates/1920x1080_counts

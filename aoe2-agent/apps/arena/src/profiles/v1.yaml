@@ -1,0 +1,24 @@
+turns: 60
+
+# Two-way prompt comparison. Model and temperature are held constant
+# (Haiku temp=0) so the only variable is `prompt_variant`.
+#
+# `terse` and `few-shot` were dropped after the 2026-05-20 race showed
+# they cost more without changing the final outcome. See arena/prompts.py
+# for the registry.
+profiles:
+  # `bare`: minimum prompt, no strategy notes.
+  # Surprise result: outperforms `strategy` on pop and infrastructure —
+  # the absence of a target prereq list lets the agent keep building
+  # past Feudal Age instead of stopping the moment the threshold is hit.
+  - name: bare
+    model: gpt-5.6-luna
+    temperature: 0.0
+    prompt_variant: bare
+
+  # `strategy`: explicit prereq enumeration + "stop spamming villagers"
+  # rule. Reaches Feudal at the minimum bar; over-constrains late game.
+  - name: strategy
+    model: gpt-5.6-luna
+    temperature: 0.0
+    prompt_variant: strategy

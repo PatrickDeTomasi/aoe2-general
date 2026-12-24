@@ -1,0 +1,21 @@
+.tools/
+.venv/
+__pycache__/
+.env
+logs/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+*.egg-info/
+*.log
+*.onnx
+*.pt
+*.part
+# This PC's own files.
+general-call/.mcp.json
+general-call/players.json
+army-window/place.json
+army-window/running.json
+army-window/start.now
+aoe2-agent/improvements/*
+!aoe2-agent/improvements/backlog.md

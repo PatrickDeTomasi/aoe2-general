@@ -1,0 +1,57 @@
+"""What the Castle Age wants first, before the general rules.
+
+Those buy every economy upgrade and train soldiers last of all, unless a goal of the
+strategist asks for them. In the match of 23 December the age came with thirty soldiers
+standing, and the next wave ten minutes later met the same thirty without one upgrade.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .candidates import ActionCandidate
+    from .state import PolicyState
+
+_VILLAGERS = 60
+_ARMY = 60
+_ON_ORDER = 10
+# The first wave of upgrades pays off with this many soldiers, all archers or skirmishers.
+_UPGRADES_FROM = 12
+_UPGRADES = (
+    "research_elite_skirmisher",
+    "research_bodkin_arrow",
+    "research_crossbowman",
+    "research_leather_archer_armor",
+    "research_fletching",
+    "research_padded_archer_armor",
+)
+# So many soldiers stand before a Town Center and the economy take the wood.
+_GUARD = 20
+
+
+def castle_order(
+    state: PolicyState, candidates: tuple[ActionCandidate, ...]
+) -> ActionCandidate | None:
+    """The next thing of the Castle Age that is possible now, or None: then the general
+    rules decide."""
+    if state.age != "Castle Age" or state.villagers is None or state.military is None:
+        return None
+    by_id = {candidate.id: candidate for candidate in candidates}
+    on_order = max(state.pending_population - state.pending_villagers, 0)
+    guard = state.military + on_order
+    steps: list[str] = []
+    if state.villagers + state.pending_villagers < _VILLAGERS and state.pending_villagers < 2:
+        steps.append("queue_villager")
+    steps.append("build_house")
+    if guard >= _UPGRADES_FROM:
+        steps += _UPGRADES
+    soldiers = ["train_skirmisher", "train_archer"] if guard < _ARMY and on_order < _ON_ORDER else []
+    if guard < _GUARD:
+        steps += [*soldiers, "build_town_center"]
+    else:
+        steps += ["build_town_center", *soldiers]
+    return next((by_id[step] for step in steps if step in by_id), None)
+
+
+__all__ = ["castle_order"]

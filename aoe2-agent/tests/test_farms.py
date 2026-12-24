@@ -1,0 +1,111 @@
+"""Farms that stand empty get the idle villagers, and refused ground asks for a mill."""
+
+
+import pytest
+from gameplay_agent import executor as ex
+from gameplay_agent.farms import FarmWatch, empty_farms
+from gameplay_agent.ground_watch import GroundWatch
+from gameplay_agent.policy.crowd import farms_order
+from gameplay_agent.policy.gather import GatherPoints, gather_points_due
+
+from tests.test_executor import _run, clock, fake_pyautogui  # noqa: F401
+from tests.test_idle_crowd import _Match
+from tests.test_opening import _state
+
+
+def _entity(name, cls, x, y, half=(140, 70)):
+    return {
+        "id": name, "class": cls, "center": (x, y), "confidence": 0.9,
+        "bbox": (x - half[0], y - half[1], x + half[0], y + half[1]),
+    }
+
+
+_FARMS = [_entity(f"farm{i}", "farm", 400 + 300 * i, 300) for i in range(3)]
+_FARMER = _entity("v", "villager", 400, 300, (12, 20))
+
+
+def test_a_farm_with_a_farmer_is_not_empty():
+    assert [f.id for f in empty_farms([*_FARMS, _FARMER], 1)] == ["farm1", "farm2"]
+
+
+def test_farmers_on_their_way_home_keep_their_farms():
+    assert len(empty_farms([*_FARMS, _FARMER], 2)) == 1
+    assert empty_farms([*_FARMS, _FARMER], 3) == []
+    assert empty_farms(_FARMS, None) == []
+
+
+def test_only_the_view_of_the_town_center_tells_and_not_for_long():
+    watch, size = FarmWatch(), (1920, 1080)
+    watch.look(_FARMS, size, 1, 0, 10.0)
+    assert watch.known(10.0) == 0
+    watch.look([*_FARMS, _entity("tc", "town_center", 960, 540)], size, 2, 0, 10.0)
+    assert watch.known(20.0) == 3 == watch.standing and watch.known(100.0) == 0
+
+
+def test_idle_villagers_go_to_empty_farms():
+    assert farms_order(_state(empty_farms=2, idle_present=True, idle_count=1)).id == "fill_farms"
+    assert farms_order(_state(empty_farms=0, idle_present=True, idle_count=1)) is None
+    assert farms_order(_state(empty_farms=2, idle_present=False, idle_count=0)) is None
+    assert farms_order(
+        _state(empty_farms=2, idle_present=True, idle_count=9, bell_rung=True)
+    ) is None
+
+
+def test_each_empty_farm_gets_one_villager(fake_pyautogui, monkeypatch):  # noqa: F811
+    match = _Match(fake_pyautogui, monkeypatch, [("farm", (500, 300)), ("farm", (900, 300))])
+    ex.current_ledger().worker_counts["food"] = 0
+    result = _run(ex.execute_action({"type": "fill_farms"}))
+    assert result.success, result.detail
+    assert match.inputs() == ["h", "shift+.", "rightClick", "click", "rightClick"]
+    held = [name for name, args, _ in fake_pyautogui.calls if "ctrl" in args]
+    assert held == ["keyDown", "keyUp"]
+
+
+def test_two_refused_farms_ask_for_a_mill():
+    watch = GroundWatch()
+    assert not watch.placed("mill", accepted=False)
+    assert not watch.placed("mill", accepted=True)
+    assert not watch.placed("mill", accepted=False)
+    assert watch.placed("mill", accepted=False) and watch.wanted == {"mill"}
+    watch.look((), {"mill": 1}, 10.0)
+    assert watch.wanted == frozenset()
+
+
+@pytest.mark.parametrize(("villagers", "foot"), [(10, False), (18, True)])
+def test_new_farmers_wait_at_the_foot(villagers, foot):
+    state = _state(
+        villagers=villagers, gather_points=GatherPoints("wood", "wood", 0.0), captured_at=60.0,
+        villager_jobs={"food": 0, "wood": villagers}, buildings_seen=frozenset({"mill"}),
+        building_counts={"mill": 1}, home_food=frozenset({"berry_bush"}),
+    )
+    from dataclasses import replace
+
+    from gameplay_agent.policy.opening import opening_allocation
+
+    state = replace(state, allocation=opening_allocation(state))
+    order = gather_points_due(state, opening=True)
+    assert order is not None and (order.actions[0].get("at_foot") is True) == foot
+    if foot:
+        settled = replace(state, gather_points=GatherPoints("food", None, 0.0, at_foot=True))
+        assert gather_points_due(settled, opening=True) is None
+
+
+def test_farms_in_view_keep_their_farmers():
+    from gameplay_agent.policy.opening import opening_allocation
+
+    paid = {"villagers": 25, "age_up_paid": frozenset({"feudal_age"})}
+    assert opening_allocation(_state(**paid)).targets["food"] == 8
+    assert opening_allocation(_state(**paid, farms_standing=12)).targets["food"] == 12
+
+
+def test_a_hungry_feudal_town_farms_before_it_trains():
+    from tests.test_opening import _step
+
+    town = {
+        "age": "Feudal Age", "villagers": 36, "food": 40, "wood": 400, "gold": 90,
+        "buildings_seen": frozenset({"mill", "lumber_camp", "barracks", "archery_range"}),
+        "villager_jobs": {"food": 9, "wood": 23, "gold": 3, "stone": 0}, "population": 44,
+        "used_up": frozenset({"lumber_camp"}),
+    }
+    assert _step(**town) == "build_farm"
+    assert _step(**{**town, "food": 400}) != "build_farm"
