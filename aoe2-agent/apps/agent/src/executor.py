@@ -716,6 +716,7 @@ class ActionLedger:
     # When the town bell was rung, while the villagers are inside, and when it last ended.
     bell_rung_at: float | None = None
     bell_ended_at: float | None = None
+    let_out_at: float | None = None  # When idle ones were last sent out without a bell.
     # How many villagers worked when it was rung: they stop within seconds if it rang.
     bell_working: int = 0
     # When the soldiers sent away were last called home.
@@ -3530,7 +3531,35 @@ async def _panel_rejection(expected: str) -> str | None:
     await _settle(_PANEL_SECOND_LOOK_SECONDS)
     if not await _selection_refresh():
         return rejection
-    return _selection_rejection(expected)
+    rejection = _selection_rejection(expected)
+    if rejection is not None and expected == "villager":
+        await _let_the_idle_out()
+    return rejection
+
+
+_LET_OUT_SECONDS = 15.0
+
+
+async def _let_the_idle_out() -> None:
+    """Send out who sits in the Town Center without a bell.
+
+    New villagers whose gather point lies on the building stay in it. The key for idle ones
+    then selects the Town Center: with 700 wood in the bank no barracks, house or farm was
+    built for eight game minutes (match eight, 24 December).
+    """
+    ledger = current_ledger()
+    if (
+        ledger.selected_unit != "town_center"
+        or not ledger.idle_count
+        or ledger.bell_rung_at is not None
+        or _now() - (ledger.let_out_at or -_LET_OUT_SECONDS) < _LET_OUT_SECONDS
+    ):
+        return
+    ledger.let_out_at = _now()
+    pressed = await execute_action(
+        {"type": "press", "key": _BACK_TO_WORK_KEYS[0], "intent": "Send out who sits inside"}
+    )
+    log.info("idle_let_out", idle=ledger.idle_count, success=pressed.success)
 
 
 async def _boxed_villager_rejection() -> str | None:
@@ -7546,9 +7575,10 @@ def _foot_click(box: Box) -> dict[str, object]:
 
 
 def _foot(box: Box) -> tuple[int, int]:
-    """Bare ground at the lower left edge of a Town Center's box."""
+    """Bare ground beyond the lower left edge of a Town Center's box. On the edge itself
+    the click could take the building, and the new villagers stayed inside."""
     left, top, right, bottom = box
-    return int(left + 0.15 * (right - left)), int(bottom - 0.05 * (bottom - top))
+    return int(left + 0.12 * (right - left)), int(bottom + 0.12 * (bottom - top))
 
 
 async def _gather_soldiers(intent: str) -> tuple[int, int] | None:

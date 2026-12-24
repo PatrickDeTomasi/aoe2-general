@@ -128,3 +128,30 @@ def test_a_hungry_feudal_town_farms_before_it_trains():
     }
     assert _step(**town) == "build_farm"
     assert _step(**{**town, "food": 400}) != "build_farm"
+
+
+@pytest.mark.parametrize(("bell", "pressed"), [(None, ["v"]), (1.0, [])])
+def test_who_sits_in_the_town_center_without_a_bell_is_sent_out(monkeypatch, bell, pressed):
+    import asyncio
+
+    from gameplay_agent import executor
+
+    ledger = executor.ActionLedger()
+    ledger.selected_unit, ledger.idle_count, ledger.bell_rung_at = "town_center", 4, bell
+    monkeypatch.setattr(executor, "current_ledger", lambda: ledger)
+    keys = []
+
+    async def act(action):
+        keys.append(action["key"])
+        return executor.ActionResult(True, "")
+
+    monkeypatch.setattr(executor, "execute_action", act)
+    asyncio.run(executor._let_the_idle_out())
+    asyncio.run(executor._let_the_idle_out())  # Not twice in a row.
+    assert keys == pressed
+
+
+def test_the_foot_of_the_town_center_lies_outside_its_box():
+    from gameplay_agent.executor import _foot
+
+    assert _foot((780, 380, 1140, 600))[1] > 600
