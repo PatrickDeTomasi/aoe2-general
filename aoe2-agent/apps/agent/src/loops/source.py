@@ -264,6 +264,10 @@ class GameSource:
         self._camera_resets = 0
         self._camera_pans = 0
 
+    def use_detector(self, detector: Detector | None) -> None:
+        """Take a detector that was loaded while the match was waited for."""
+        self._detector = detector
+
     def _grab_panel(self, after: float) -> NativeCapture:
         """The resource bar and the selected thing's name, over the last whole frame.
 

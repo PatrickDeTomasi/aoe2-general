@@ -417,6 +417,7 @@ def _publish_hud(ctx: LoopContext, tick: int, sighting: Sighting) -> None:
         input_revision=frame.input_revision,
     ):
         return
+    _observe_opening(ctx, frame)
     ctx.goal_manager.evaluate_progress(ctx.memory.game_state, tick, frozenset(frame.hud_readings))
     ledger = ctx.ledger
     # Without waiting for the detector, which takes seconds here: villagers are dying.
@@ -478,6 +479,17 @@ async def perceive_once(ctx: LoopContext, tick: int) -> None:
         _publish_spatial(ctx, tick, sighting)
 
 
+def _observe_opening(ctx: LoopContext, frame: Perception) -> None:
+    """Measure the opening by what the bar says; nothing while the match stands still."""
+    if ctx.ledger is not None and not ctx.watch.held:
+        ctx.opening.observe(frame.hud_readings, ctx.ledger)
+
+
+def publish_spatial(ctx: LoopContext, tick: int, sighting: Sighting) -> None:
+    """For a look taken before the clocks run (the opening's)."""
+    _publish_spatial(ctx, tick, sighting)
+
+
 def _publish_spatial(ctx: LoopContext, tick: int, sighting: Sighting) -> None:
     frame = sighting.frame
     ledger = ctx.ledger
@@ -505,6 +517,7 @@ def _publish_spatial(ctx: LoopContext, tick: int, sighting: Sighting) -> None:
         captured_at=frame.hud_read_at,
         input_revision=frame.input_revision,
     ):
+        _observe_opening(ctx, frame)
         ctx.goal_manager.evaluate_progress(
             ctx.memory.game_state, tick, frozenset(frame.hud_readings)
         )
@@ -661,4 +674,4 @@ def save_action_evidence(ctx: LoopContext, screenshot: bytes) -> None:
         )
 
 
-__all__ = ["perceive_loop", "perceive_once", "save_action_evidence", "sync_world_state"]
+__all__ = ["perceive_loop", "perceive_once", "publish_spatial", "save_action_evidence", "sync_world_state"]

@@ -26,6 +26,8 @@ from ..turn_phases import (
 from ..turn_timing import DELIBERATE_LOOP
 
 if TYPE_CHECKING:
+    from http.server import ThreadingHTTPServer
+
     from ..memory import AgentMemory
     from ..providers.base import LLMResult
     from ..providers.executor_provider import ExecutorProvider
@@ -141,8 +143,11 @@ async def deliberate_loop(
     ctx: LoopContext,
     strategist: StrategistProvider,
     provider: ExecutorProvider,
+    server: ThreadingHTTPServer | None = None,
 ) -> None:
-    """Own the background strategist and any in-flight recovery on shutdown."""
+    """Own the background strategist and any in-flight recovery on shutdown.
+
+    `server` takes over the orders server when it was started before the clocks."""
     seen_version, tick = 0, 0
     strategist_task: asyncio.Task[bool] | None = None
     # Runs beside the loop: awaited in it, a 7-15 s call held up orders and planning.
@@ -150,7 +155,7 @@ async def deliberate_loop(
     last_recovery = 0.0
     recovery_budget = RecoveryBudget()
     inbox = OrderInbox()
-    server = start_server(control=ctx.control)
+    server = server or start_server(control=ctx.control)
     last_status = 0.0
     try:
         while not ctx.stopping:

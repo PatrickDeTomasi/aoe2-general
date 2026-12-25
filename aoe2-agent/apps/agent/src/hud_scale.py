@@ -71,6 +71,12 @@ def measure(rgb: NDArray[np.uint8], width: int, height: int) -> float | None:
     return None if best is None else best[1]
 
 
+def bar_visible(rgb: NDArray[np.uint8], width: int, height: int) -> bool:
+    """Whether the resource icons stand where the HUD's size puts them: the cheapest sign
+    that a match is on screen (6 ms). `rgb` may be the frame's top band."""
+    return _match_at(rgb, scale_for(width, height)) is not None
+
+
 def learn(rgb: NDArray[np.uint8], width: int, height: int) -> None:
     """Measure this frame size's HUD once; later calls return at once."""
     size = (width, height)
@@ -128,4 +134,4 @@ def _icon(name: str) -> NDArray[np.uint8]:
     return np.asarray(Image.open(_ICON_DIR / f"{name}.png").convert("RGB"), dtype=np.uint8)
 
 
-__all__ = ["forget", "learn", "measure", "rule_scale", "scale_for"]
+__all__ = ["bar_visible", "forget", "learn", "measure", "rule_scale", "scale_for"]
