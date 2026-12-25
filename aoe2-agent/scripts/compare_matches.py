@@ -1,7 +1,8 @@
 """Compare matches by the numbers that decide them: python scripts/compare_matches.py LOG [LOG ...]
 
 Each argument is one match; the logs of a match that was resumed are joined with '+'.
-Times are game minutes unless a row says "real s".
+Times are game minutes unless a row says "real s". With --until 10 only the first ten game
+minutes count: for matches of different lengths.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ def _events(path: Path) -> list[dict]:
     return found
 
 
-def measure(paths: list[Path]) -> dict[str, object]:
+def measure(paths: list[Path], until: float = float("inf")) -> dict[str, object]:
     row: dict[str, object] = {}
     hud: list[tuple[float, dict]] = []
     placed = refused = unplanned = orders = failed = 0
@@ -40,12 +41,14 @@ def measure(paths: list[Path]) -> dict[str, object]:
         if not events:
             continue
         start = events[0]["at"]
-        real += events[-1]["at"] - start
+        ended = start
         last_real = None
         for event in events:
-            name = event.get("event")
+            name, ended = event.get("event"), event["at"]
             if name == "game_clock":
                 clock = float(event.get("seconds") or clock)
+                if clock > (until + 0.5) * 60:  # The summary of a minute comes a little after it.
+                    break
             elif name == "press" and first_key is None and number == 0:
                 first_key = event["at"] - start
             elif name == "ocr_readings" and "/" in str(event.get("population", "")):
@@ -75,6 +78,11 @@ def measure(paths: list[Path]) -> dict[str, object]:
             elif name == "opening_milestone":
                 seconds = event.get("real_seconds", event.get("seconds"))
                 row.setdefault(f"{event.get('name')} (real s)", seconds)
+            elif name == "opening_summary":
+                minute = round((event.get("at_mark") or 0) / 60)
+                row[f"Town Center idle s at {minute}"] = event.get("tc_idle_seconds")
+                row[f"villager idle s at {minute}"] = event.get("villager_idle_seconds")
+        real += ended - start
     for age in ("Feudal Age", "Castle Age", "Imperial Age"):
         reached = [at for at, e in hud if e.get("age") == age]
         # One misread age is no age: it has to be read three times.
@@ -98,10 +106,12 @@ def measure(paths: list[Path]) -> dict[str, object]:
 
 
 def main() -> None:
-    names = sys.argv[1:]
+    names, until = sys.argv[1:], float("inf")
+    if names[:1] == ["--until"] and len(names) > 1:
+        until, names = float(names[1]), names[2:]
     if not names:
         sys.exit(__doc__)
-    rows = [measure([Path(part) for part in name.split("+")]) for name in names]
+    rows = [measure([Path(part) for part in name.split("+")], until) for name in names]
     keys = list(dict.fromkeys(key for row in rows for key in row))
     print(f"{'':32}" + "".join(f"{f'match {n}':>12}" for n in range(1, len(rows) + 1)))
     for key in sorted(keys, key=lambda k: (k.split(" at ")[0], int(k.split(" at ")[1]) if " at " in k else 0)):
