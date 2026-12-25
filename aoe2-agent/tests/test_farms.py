@@ -40,6 +40,7 @@ def test_deserted_farms_come_before_walls_and_new_farms():
     town = _state(
         age="Feudal Age", age_known=True, villagers=25, population=29, population_cap=40,
         stone=200, wood=200, food=60, farms_standing=11, villager_jobs={"food": 12, "wood": 12},
+        buildings_seen=frozenset({"archery_range", "blacksmith"}),
     )
     assert walls_order(town) is not None
     assert walls_order(replace(town, villager_jobs={"food": 1, "wood": 11})) is None

@@ -640,6 +640,8 @@ class _PendingPlacement:
     # The lowest and highest of those readings since the click, None before the first.
     lowest: int | None = None
     highest: int | None = None
+    # The furthest it fell from its highest reading before.
+    deepest: int = 0
     # The click's offset from the Town Center, when the Town Center was in view.
     home_offset: tuple[int, int] | None = None
     # The tile it was clicked down on, on the match's map.
@@ -1932,6 +1934,19 @@ def _settle_pending_placements(
         if verdict == "undecided" and _never_paid(pending):
             outcomes.append(_refuse_placement(pending))
             continue
+        if verdict == "undecided" and _outbid(pending):
+            # The ground was free, so its place stays the planner's for the next try.
+            detail = f"no {pending.resource} left for it at the click"
+            log.warning(
+                "build_placement_outbid", building=pending.building_class,
+                before=pending.amount_before, deepest=pending.deepest, price=pending.price,
+            )
+            if pending.map_tile is not None:
+                current_ledger().keeper.unplaced(pending.building_class, pending.map_tile)
+            outcomes.append(
+                ActionOutcome(pending.operation_id, f"build_{pending.building_class}", "failed", detail)
+            )
+            continue
         if verdict == "undecided" and _now() >= (
             pending.settle_deadline
             + (_HOUSE_ABANDON_SECONDS if pending.is_house else _PLACEMENT_ABANDON_SECONDS)
@@ -2098,7 +2113,31 @@ def _with_reading(pending: _PendingPlacement, amount_now: int) -> _PendingPlacem
         readings=pending.readings + 1,
         lowest=lowest,
         highest=highest,
+        deepest=max(pending.deepest, _peak(pending) - amount_now),
     )
+
+
+def _peak(pending: _PendingPlacement) -> int:
+    """The most of its resource there was from just before the click on."""
+    return max(pending.amount_before, pending.highest or 0)
+
+
+def _outbid(pending: _PendingPlacement) -> bool:
+    """Whether something cheaper took the wood in the moment of the click. A farm sown anew
+    left 119 for a blacksmith of 150; it counted as on order for 70 s and as the Castle
+    Age's building for three game minutes (25 December)."""
+    return (
+        pending.price >= _PRICE_NO_INCOME_HIDES
+        and pending.noted_at is not None
+        and _now() - pending.noted_at >= _PLACEMENT_PAYMENT_SECONDS
+        and pending.readings >= _PLACEMENT_READINGS
+        and pending.deepest < pending.price * _LEAST_OF_THE_PRICE
+    )
+
+
+# Between two readings no town gathers this much, or the rest of the price.
+_PRICE_NO_INCOME_HIDES = 100
+_LEAST_OF_THE_PRICE = 0.6
 
 
 def _never_paid(pending: _PendingPlacement) -> bool:
@@ -2201,7 +2240,9 @@ def _payment_verdict(
     """
     baseline = (pending.resource, pending.amount_before, pending.noted_at_snapshot)
     owed = spend_by_baseline.get(baseline, 0) + pending.price
-    drop = pending.amount_before - amount_now
+    # From its peak: 282 before, 312 gathered by then and 157 after was a market paid, and it
+    # was taken for unpaid (25 December).
+    drop = _peak(pending) - amount_now
     if not _paid(pending.resource, owed, drop, pending.noted_at_snapshot):
         return "undecided"
     spend_by_baseline[baseline] = owed
@@ -6646,6 +6687,10 @@ async def _move_crew(
     boxed = await _box_builders(
         spots or [(width / 2, height / 2)], origin, count, for_walls=False, widen=not spots
     )
+    if boxed < 1 and spots:  # They had walked on, or somebody else was taken for them.
+        boxed = await _box_builders(
+            [(width / 2, height / 2)], origin, count, for_walls=False, widen=True
+        )
     if boxed < 1:
         return failed(f"no {origin} worker in the box at the camp")
     await _handle_press(

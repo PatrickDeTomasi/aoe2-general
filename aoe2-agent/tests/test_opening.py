@@ -880,7 +880,7 @@ def test_without_the_ring_the_town_grows_on(monkeypatch):
 
     state = _state(
         age="Feudal Age", villagers=36, population=45, population_cap=60, food=450, wood=300,
-        stone=200, buildings_seen=frozenset({"barracks", "archery_range"}),
+        stone=200, buildings_seen=frozenset({"barracks", "archery_range", "blacksmith"}),
         villager_jobs={"food": 16, "wood": 14, "gold": 3},
     )
     monkeypatch.setenv("AOE2_WALLS", "on")
@@ -913,7 +913,8 @@ def test_the_town_grows_until_the_castle_age_is_near():
     def trains(**change):
         state = _state(**{**dict(
             age="Feudal Age", population=43, population_cap=60, food=60, wood=60, gold=200,
-            villagers=33, walls_drawn=1, buildings_seen=frozenset({"barracks"}),
+            villagers=33, walls_drawn=1,
+            buildings_seen=frozenset({"barracks", "archery_range", "blacksmith"}),
             villager_jobs={"food": 16, "wood": 13, "gold": 3},
         ), **change})
         return "queue_villager" in _feudal_steps(state, {})
@@ -921,6 +922,8 @@ def test_the_town_grows_until_the_castle_age_is_near():
     assert trains()
     assert not trains(food=450)
     assert not trains(villagers=42)
+    # Food was saved for two minutes before its buildings were even paid (25 December).
+    assert trains(food=450, buildings_seen=frozenset({"barracks", "archery_range"}))
 
 
 def test_a_small_raid_does_not_eat_the_food_for_villagers():

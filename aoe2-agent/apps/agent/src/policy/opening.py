@@ -495,7 +495,10 @@ def _feudal_steps(
     saves_from = _CASTLE_SAVES_FROM if ring_wanted() else _CASTLE_SAVES_FROM_IN_THE_OPEN
     armed = paid or (late and not near and not behind_walls)
     near_enough = state.food >= _CASTLE_SAVES_WITH_FOOD or town >= _CASTLE_SAVES_ANYWAY_FROM
-    if not armed and town >= saves_from and near_enough and state.food < _castle_price(state, "food") + _FOOD_FOR_TWO:
+    saves = near_enough and state.food < _castle_price(state, "food") + _FOOD_FOR_TWO
+    # Its two buildings come first: with neither, 820 food was saved from 18:54 on and the
+    # town stood at 36 villagers for two minutes (25 December).
+    if not armed and town >= saves_from and saves and not _castle_buildings(state):
         growing = False
     # The first raid beaten, the next one comes with the units of the Castle Age.
     saving = (

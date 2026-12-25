@@ -253,3 +253,32 @@ def test_a_villager_is_not_counted_as_a_soldier(clock: list[float]) -> None:
     _train("villager", (("food", 50),))
     ex._settle_pending_training({"food": 950, "gold": 900})
     assert ex.current_ledger().units_bought == {}
+
+
+def _big(name: str, price: int, before: int, placed_at: float) -> ex._PendingPlacement:
+    return ex._PendingPlacement(
+        building_class=name, resource="wood", price=price, amount_before=before,
+        noted_at_snapshot=1, operation_id=7, noted_at=placed_at,
+        settle_deadline=placed_at + ex._PLACEMENT_SETTLE_SECONDS,
+    )
+
+
+def test_wood_gathered_before_the_payment_does_not_hide_it(clock: list[float]) -> None:
+    """282, then 312, then 157: a market of 175 was paid and taken for unpaid."""
+    ledger = ex.current_ledger()
+    ledger.pending_placements = [_big("market", 155, 282, clock[0])]
+    for wood in (312, 157):
+        clock[0] += 0.5
+        ex._settle_pending_placements({"wood": wood}, 60)
+    assert ("build_market", "purchased") in _statuses()
+
+
+def test_a_building_outbid_at_the_click_is_free_to_order_again(clock: list[float]) -> None:
+    """A farm sown anew left 119 for a blacksmith of 150, which stayed on order for 70 s."""
+    ledger = ex.current_ledger()
+    ledger.pending_placements = [_big("blacksmith", 150, 179, clock[0])]
+    for step in range(ex._PLACEMENT_READINGS):
+        clock[0] += 0.4
+        ex._settle_pending_placements({"wood": 119 + 5 * step}, 60)
+    assert ("build_blacksmith", "failed") in _statuses()
+    assert not ledger.pending_placements

@@ -20,6 +20,7 @@ from .candidates import (
     starving,
     too_few_farmers,
 )
+from .catalog import FEUDAL_BUILDINGS
 
 if TYPE_CHECKING:
     from .state import PolicyState
@@ -101,6 +102,13 @@ def ring_wanted() -> bool:
     return os.environ.get("AOE2_WALLS", "on").lower() != "off"
 
 
+def _way_to_castle_paid(state: PolicyState) -> bool:
+    """Whether the Castle Age's two buildings are paid. The ring took 139 wood at 14:20 as the
+    berries ran out: no farm followed until 18:52, and the blacksmith waited for four minutes
+    more, with 800 food in the bank (25 December)."""
+    return len(FEUDAL_BUILDINGS & (state.buildings_seen | state.building_purchases)) >= 2
+
+
 def walls_order(state: PolicyState) -> ActionCandidate | None:
     """The ring of walls, once the Feudal Age allows stone; later a look for holes in it."""
     first = state.walls_drawn == 0
@@ -116,6 +124,7 @@ def walls_order(state: PolicyState) -> ActionCandidate | None:
         or state.uncommitted("stone") < (_WALL_STONE if first else _PATCH_STONE)
         or state.uncommitted("wood") < _WALL_WOOD + replant_wood(state)
         or (first and _town_center_would_wait(state))
+        or (first and state.age == "Feudal Age" and not _way_to_castle_paid(state))
         or (first and state.age == "Feudal Age" and (state.military or 0) < _GUARD_BEFORE_WALLS)
         # Twelve built walls while nine fields lay empty and the food ran out (24 December).
         or farms_deserted(state)

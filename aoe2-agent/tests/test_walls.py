@@ -46,7 +46,7 @@ def test_stone_faces_the_enemy_while_it_lasts():
 
 def _state(**change):
     facts = {"age": "Feudal Age", "age_known": True, "villagers": 26, "wood": 150, "stone": 200,
-             "population": 30}
+             "population": 30, "buildings_seen": frozenset({"archery_range", "blacksmith"})}
     return PolicyState(**{**facts, **change})
 
 
@@ -56,6 +56,7 @@ def test_the_ring_waits_for_stone_and_the_bell():
         {"age": "Dark Age"}, {"stone": 100}, {"wood": 30}, {"bell_rung": True},
         {"villagers": 20}, {"population": 28},
         {"villager_jobs": {"food": 8, "wood": 12}}, {"villager_jobs": {"food": 14, "wood": 7}},
+        {"buildings_seen": frozenset({"archery_range"})},
     ):
         assert walls_order(_state(**change)) is None, change
     assert walls_order(_state(walls_drawn=1, stone=40)) is not None  # For its gaps.
