@@ -194,6 +194,67 @@ def resource_places(
     )
 
 
+# Stone is gray, as a blend of water and sand is too: it is taken only away from water and in
+# patches, never a lone pixel. Measured on a desert map of 24 December: (150, 146, 137).
+_STONE_AREA = 6
+_WATER_AREA = 8  # Less is a blue unit's edge blended with sand.
+
+
+def terrain(
+    frame: NDArray[np.uint8], places: NDArray[np.floating]
+) -> dict[str, NDArray[np.bool_]]:
+    """What the minimap shows at each of `places` (n by 2, as `PlayerGroup.place`): for
+    "explored", "tree", "gold_mine", "stone_mine" and "water", which of them show it.
+
+    Coarse: a pixel is about a tile. Water is what the agent can't build on.
+    """
+    height, width = cast("tuple[int, int]", frame.shape[:2])
+    diamond = _diamond(width, height)
+    left, top, right, bottom = diamond.box
+    region = np.ascontiguousarray(frame[top:bottom, left:right])
+    inside = cv2.erode(diamond.inside.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    scale = hud_scale(width, height)[0] / hud_scale(1920, 1080)[0]
+    red, green, blue = (region[:, :, c].astype(np.int16) for c in range(3))
+    water = (
+        (blue > 140) & (blue - red > 70) & (red > 25) & (red < 100)
+        & (green > 60) & (green < 135)
+    )
+    gray = (
+        (np.abs(red - green) < 22) & (np.abs(green - blue) < 25)
+        & (green > 112) & (green < 190) & (blue > 115)
+    )
+    near_water = cv2.dilate(water.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    # Narrower than for a place to click: desert sand, (232, 160, 80), was within 40 of gold.
+    gold = (red >= 236) & (green >= 168) & (green <= 232) & (blue <= 62)
+    masks = {
+        "explored": (red + green + blue) >= 60,
+        "tree": _forest(region),
+        "gold_mine": gold,
+        "stone_mine": _patches(gray & inside & ~near_water, _STONE_AREA * scale * scale),
+        "water": _patches(water & inside, _WATER_AREA * scale * scale),
+    }
+    across = places[:, 0] - places[:, 1]
+    down = places[:, 0] + places[:, 1] - 1
+    columns = np.rint(diamond.centre[0] + across * diamond.half_size[0]).astype(np.int64) - left
+    rows = np.rint(diamond.centre[1] + down * diamond.half_size[1]).astype(np.int64) - top
+    on = (rows >= 0) & (rows < region.shape[0]) & (columns >= 0) & (columns < region.shape[1])
+    on[on] = inside[rows[on], columns[on]]
+    found: dict[str, NDArray[np.bool_]] = {}
+    for name, mask in masks.items():
+        shown = np.zeros(len(places), bool)
+        shown[on] = mask[rows[on], columns[on]]
+        found[name] = shown
+    return found
+
+
+def _patches(mask: NDArray[np.bool_], least: float) -> NDArray[np.bool_]:
+    """The connected patches of at least `least` pixels."""
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    large = stats[:, cv2.CC_STAT_AREA] >= least
+    large[0] = False  # The background.
+    return large[np.asarray(labels)]
+
+
 # One to four units standing together, in pixels at 1080p.
 _DOT_AREA = (4, 40)
 # Pixels around the view's frame at 1080p that its lines may hide.
