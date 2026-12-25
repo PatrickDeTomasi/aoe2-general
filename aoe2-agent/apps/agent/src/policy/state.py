@@ -88,6 +88,8 @@ class PolicyState:
     visible_classes: frozenset[str] = frozenset()
     # Free food at the Town Center when it was last in view: None before, empty once eaten.
     home_food: frozenset[str] | None = None
+    # Whether the match's map has berries, seen twice; None without a map.
+    berries_on_map: bool | None = None
     # Farms nobody worked when the Town Center was last in view.
     walls_drawn: int = 0  # How often the ring of walls was drawn; again fills its gaps.
     empty_farms: int = 0

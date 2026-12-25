@@ -939,3 +939,14 @@ def test_a_small_raid_does_not_eat_the_food_for_villagers():
     assert first(population=31) == "train_spearman"  # Three soldiers are too few.
     assert first(food=200) == "train_spearman"
     assert first(pending_villagers=1, pending_population=1) == "train_spearman"
+
+
+def test_berries_count_once_the_map_has_them():
+    """A tree read as a bush in one look had the mill built at 2:12, far from the berries."""
+    from gameplay_agent.policy.opening import _berries
+    from gameplay_agent.policy.state import PolicyState
+
+    seen = frozenset({"berry_bush"})
+    assert not _berries(PolicyState(visible_classes=seen, home_food=seen, berries_on_map=False))
+    assert _berries(PolicyState(berries_on_map=True))
+    assert _berries(PolicyState(visible_classes=seen))  # Without a map the look has to do.

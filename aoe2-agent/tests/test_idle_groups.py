@@ -200,6 +200,26 @@ def test_one_villager_with_new_work_counts_though_others_fell_idle(
     assert "group_orders" not in ex.ledger_policy_state().suppressed_actions
 
 
+def test_the_herd_at_the_town_center_is_found_though_the_detector_misses_it(
+    fake_pyautogui, monkeypatch  # noqa: F811
+):
+    """Three buffalo lay at the Town Center, and four orders in three minutes found no food."""
+    width, height = 1920, 1080
+    town = _box("home", "town_center", width // 2, height // 2)
+    town["bbox"] = [width / 2 - 200, height / 2 - 120, width / 2 + 200, height / 2 + 120]
+    _Game(fake_pyautogui, monkeypatch, view=[town])
+    herd = ex.current_ledger().home_food
+    beast = _box("beast", "buffalo", width // 2 + 40, height // 2 + 90)
+    far = _box("far", "sheep", width // 2 + 700, height // 2)
+    herd.look([town, far, beast], (width, height), 1, ex._now())
+    herd.look([town], (width, height), 2, ex._now())
+    result = _run(ex._send_idle_group("food", "test", least=1))
+    assert result.success, result.detail
+    clicks = [args for name, args, *_ in fake_pyautogui.calls if name == "rightClick"]
+    assert len(clicks) == 1
+    assert herd.herd_spot(ex._now() + 60) is None  # Eaten by then.
+
+
 def test_nothing_is_ordered_when_the_town_center_stays_selected(
     fake_pyautogui, monkeypatch  # noqa: F811
 ):

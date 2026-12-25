@@ -6,6 +6,7 @@ counted as eaten, and farms were paid for with 8 to 11 villagers (22 December).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
@@ -32,6 +33,11 @@ _NO_BERRIES_SECONDS = 30.0
 # A view with much less forest than the last missed a part of it, unless it stays so.
 _MUCH_LESS = 0.6
 _FOREST_SECONDS = 40.0
+# Animals this near the Town Center's middle, in widths of it, are being eaten there. One
+# lasts its eaters a minute, while the detector misses it under them.
+_HERD_REACH = 0.8
+_HERD_SECONDS = 30.0
+_HERD = frozenset({"sheep", "goose", "goat", "cow", "buffalo", "turkey"})
 _TREES = GATHER_CLASSES_BY_KIND["wood"]
 
 
@@ -48,6 +54,14 @@ class HomeFood:
     bushes: tuple[Box, ...] = ()
     trees: tuple[Box, ...] = ()  # The same for the trees around.
     trees_at: float = 0.0
+    # Where the herd at the Town Center was last seen, from its middle.
+    herd: tuple[tuple[float, float], ...] = ()
+    herd_at: float = 0.0
+
+    def herd_spot(self, now: float) -> tuple[float, float] | None:
+        """Where an animal lay at the Town Center a moment ago, from its middle: three
+        buffalo lay there, and four orders in three minutes found no food (25 December)."""
+        return self.herd[0] if self.herd and now - self.herd_at <= _HERD_SECONDS else None
 
     def look(
         self, entities: Sequence[Mapping[str, object]], size: tuple[int, int],
@@ -66,6 +80,8 @@ class HomeFood:
         trees = _boxes_from(home, entities, _TREES)
         if not less_forest(trees, self.trees) or now - self.trees_at >= _FOREST_SECONDS:
             self.trees, self.trees_at = trees, now
+        if herd := _herd_at(home, entities):
+            self.herd, self.herd_at = herd, now
         if bushes := _boxes_from(home, entities, _BERRIES):
             self.bushes = bushes
         if found:
@@ -101,6 +117,18 @@ def _boxes_from(
     boxes = (e.get("bbox") for e in entities if e.get("class") in classes)
     found = [cast("Box", tuple(box)) for box in boxes if isinstance(box, (tuple, list))]
     return tuple((x0 - x, y0 - y, x1 - x, y1 - y) for x0, y0, x1, y1 in found)
+
+
+def _herd_at(
+    home: Mapping[str, object], entities: Sequence[Mapping[str, object]]
+) -> tuple[tuple[float, float], ...]:
+    """The middles of the herd animals at the Town Center, the nearest first."""
+    box = home.get("bbox")
+    if not isinstance(box, (tuple, list)):
+        return ()
+    reach = _HERD_REACH * (float(box[2]) - float(box[0]))
+    middles = (((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1 in _boxes_from(home, entities, _HERD))
+    return tuple(sorted((m for m in middles if math.hypot(*m) <= reach), key=lambda m: math.hypot(*m)))
 
 
 def town_center_in_the_middle(

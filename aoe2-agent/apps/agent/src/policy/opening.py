@@ -831,6 +831,8 @@ def _berries(state: PolicyState) -> bool:
     """Whether berries grow by the Town Center. Their mill then comes before the lumber
     camp: with the camp first four sheep were eaten at 3:40, the mill stood at 5:20, and
     the town stayed at 14 for two minutes (23 December)."""
+    if state.berries_on_map is not None:
+        return state.berries_on_map  # One look takes a tree for a bush now and then.
     return "berry_bush" in state.visible_classes | (state.home_food or frozenset())
 
 

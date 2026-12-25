@@ -59,7 +59,7 @@ from .farms import FarmWatch, empty_farms, with_known_farms
 from .ground_search import Ground, free_spots, spread
 from .ground_watch import GroundWatch
 from .help_panel import NO_PANEL, ButtonHelp, Unread, button_point, read_help_panel
-from .home_food import HomeFood, less_forest
+from .home_food import HomeFood, less_forest, town_center_in_the_middle
 from .home_view import HomeView
 from .hud_layout import REFERENCE_WIDTH, HudLayout, Rect, hud_layout_for
 from .kept_selection import KeptPanel
@@ -1247,6 +1247,7 @@ def ledger_policy_state(
         far_sheep=_time_for_far_sheep(ledger, now),
         overdue_building=_overdue_building(ledger, now),
         home_food=ledger.home_food.kinds,
+        berries_on_map=_berries_on_map(),
         empty_farms=ledger.farm_watch.known(now),
         walls_drawn=ledger.walls_drawn,
         farms_standing=ledger.farm_watch.standing,
@@ -4439,6 +4440,7 @@ def _planned_spots(menu: str, building_key: str) -> list[tuple[int, int]]:
             and serves
             and building_key in _ANCHOR_OPTIONAL_KEYS
             and not _place_beyond_view(name, serves)
+            and not _young_town()
         ):
             found = _spots_from_the_map(name, frozenset()) or []  # No berries: for farms.
         return found
@@ -4595,6 +4597,26 @@ def _choice(
         view=middle, standing=view.placed, cells=view.resource_tiles, serves=serves,
         also=also, enemy=_enemy_direction(), villagers=view.villagers,
     )
+
+
+# With fewer people a mill is for the berries, wherever they are.
+_MILL_FOR_FARMS_FROM = 15
+
+
+def _young_town() -> bool:
+    """Whether it is too early for a mill without berries: at 2:12 one read by mistake had
+    it built across the town from the real ones (25 December)."""
+    ledger = current_ledger()
+    people = (ledger.population or (0, 0))[0]
+    return ledger.current_age == "Dark Age" and 0 < people < _MILL_FOR_FARMS_FROM
+
+
+def _berries_on_map() -> bool | None:
+    """Whether the match's map has berries; None without a map."""
+    snapshot = current_ledger().keeper.snapshot
+    if not snapshot.anchored:
+        return None
+    return "berry_bush" in {*snapshot.resources.values(), *snapshot.far.values()}
 
 
 def _place_beyond_view(name: str, serves: frozenset[str]) -> bool:
@@ -6893,6 +6915,19 @@ def _camp_view(name: str) -> ActionSpec | None:
     return spec if standing else None
 
 
+def _herd_point() -> tuple[int, int] | None:
+    """Where the herd lay at the Town Center in view a moment ago, though none is seen."""
+    ledger, width_height = current_ledger(), _window_size()
+    spot = ledger.home_food.herd_spot(_now())
+    if spot is None or not town_center_in_the_middle(_detected_entities, width_height):
+        return None
+    middle = (width_height[0] / 2, width_height[1] / 2)
+    homes = [e["center"] for e in _detected_entities if e.get("class") == "town_center"]
+    x, y = min(homes, key=lambda center: math.dist(center, middle))
+    point = (round(x + spot[0]), round(y + spot[1]))
+    return point if _layout().on_map(point) else None
+
+
 async def _send_idle_group(
     kind: ResourceKind, intent: str, *, least: int = GROUP_LEAST
 ) -> ActionResult:
@@ -6920,6 +6955,12 @@ async def _send_idle_group(
         target = await _gather_target_in_reach(kind, (width / 2, height / 2))
         if target is not None:
             break
+    if target is None and kind == "food" and (herd := _herd_point()) is not None:
+        log.info("food_from_memory", x=herd[0], y=herd[1])
+        operation = ledger.new_operation_id()
+        if await opening_click(herd, f"Send {before} villagers to the herd ({intent})", order=True):
+            moved = await _idle_fell(before, before)
+            return _settle_group(operation, action, moved, f"idle {before} -> {ledger.idle_count}")
     if target is None:
         # Food doesn't grow back: 12 of 17 such orders in one match found none again.
         gone = kind == "food" and ledger.current_age != "Dark Age"

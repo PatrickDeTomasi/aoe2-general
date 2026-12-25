@@ -58,6 +58,7 @@ log = structlog.stdlib.get_logger()
 _VIEW_SETTLE_SECONDS = 0.15
 # An order given takes the villager off the idle list at the game's next turn.
 _ORDER_SETTLE_SECONDS = 0.25
+_PANEL_SECONDS = 0.2
 # The player's hand on the mouse is waited for this long; then the opening is left.
 _TOUCH_WAIT_SECONDS = 10.0
 _VILLAGER_COST = 50
@@ -154,6 +155,9 @@ async def _keys(
     if queued:
         ctx.opening.milestone("villagers_queued")
     await _press(ctx, ",", intent="Select the scout")
+    # Its command panel has to be there: the key was lost 12 ms after the selection, and the
+    # scout stood beside the town for eight minutes, with berries and forest unseen.
+    await asyncio.sleep(_PANEL_SECONDS)
     await _press(ctx, "g", intent="Scout by itself")
     ctx.opening.milestone("scout_scouting")
     # Zooming in is relative, and an earlier run or the player may have zoomed.
