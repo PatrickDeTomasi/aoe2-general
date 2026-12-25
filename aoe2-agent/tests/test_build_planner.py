@@ -361,3 +361,22 @@ def test_a_mill_in_view_counts_its_fields_beyond_the_edge():
     spot = build_planner.choose(snapshot, plan, "mill").tiles[0]
     seen = build_planner.choose(snapshot, plan, "mill", also=lambda tile: tile == spot)
     assert seen.tiles == [spot]
+
+
+@pytest.mark.usefixtures("fake_pyautogui")
+def test_berries_on_a_known_mine_are_taken_for_the_mine():
+    _see_home()
+    keeper = ex.current_ledger().keeper
+    town = dict(ex.get_detected_entities()[0])
+    grid = ex._map_fix().grid
+
+    def look(name):
+        x, y = grid.point((6.5, 3.5))
+        ex.set_detected_entities([town, _entity(name, x, y + 30, 60, 60)])
+        return {e["class"] for e in ex.get_detected_entities()} - {"town_center"}
+
+    assert look("berry_bush") == {"berry_bush"}  # Real berries stay berries.
+    mine = {(i, j): "gold_mine" for i in range(4, 9) for j in range(1, 6)}
+    keeper.snapshot = _snapshot(resources=mine)
+    assert look("berry_bush") == {"gold_mine"}
+    assert look("tree") == {"tree"}

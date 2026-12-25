@@ -153,3 +153,16 @@ def test_a_click_that_paid_for_nothing_leaves_the_ground_open():
     world.unplace("farm", (3.5, 0.5))
     assert ("farm", (3.5, 0.5)) not in _buildings(world)
     assert not world.snapshot(3.0).refused_at((3.5, 0.5), 3)
+
+
+def test_one_misread_does_not_rename_a_mine_but_many_do():
+    """The gold mine was once read as berries, and six hungry villagers went there."""
+    gold, berries = _sighting("gold_mine", (6.0, 2.0)), _sighting("berry_bush", (6.0, 2.0))
+    world = _town(gold)
+    for now in range(2, 6):
+        _merge(world, [gold], float(now))
+    _merge(world, [berries], 6.0)
+    assert set(world.snapshot(6.0).resources.values()) == {"gold_mine"}
+    for now in range(7, 20):
+        _merge(world, [berries], float(now))
+    assert set(world.snapshot(20.0).resources.values()) == {"berry_bush"}

@@ -311,6 +311,7 @@ def set_detected_entities(entities: Sequence[object]) -> None:
         else:
             log.warning("detected_entity_unrecognized_type", entity_type=type(e).__name__)
     normalized = with_known_farms(normalized, current_ledger().farm_offsets, _window_size())
+    normalized = _mines_by_the_map(normalized)
     if _newest_capture(normalized) != _newest_capture(_detected_entities):
         _earlier_entities = _detected_entities
     _detected_entities = normalized
@@ -327,6 +328,31 @@ def set_detected_entities(entities: Sequence[object]) -> None:
     ledger.farm_watch.look(normalized, size, capture, ledger.worker_counts.get("food"), _now())
     _watch_ground()
     log.debug("detected_entities_set", count=len(_detected_entities))
+
+
+def _mines_by_the_map(entities: list[dict]) -> list[dict]:
+    """The entities, with a berry bush that lies on a mine of the match's map named as that.
+
+    Six villagers out of food went to the "berries" at 10:35: it was the gold mine, and with
+    ten mining and four on food the Castle Age was late (25 December)."""
+    keeper = current_ledger().keeper
+    if not keeper.snapshot.anchored or not any(e.get("class") == "berry_bush" for e in entities):
+        return entities
+    fix = keeper.locate(entities, b"", _window_size())
+    if fix is None or not fix.certain:
+        return entities
+    known, named = keeper.snapshot.resources, []
+    for entity in entities:
+        box = _box_of(entity) if entity.get("class") == "berry_bush" else None
+        cells = world_map.cells_under(fix.grid, box) if box is not None else []
+        names = Counter(known.get(cell) for cell in cells)
+        mine = max(("gold_mine", "stone_mine"), key=lambda name: names[name])
+        if names[mine] > names["berry_bush"] and 2 * names[mine] >= len(cells):
+            log.info("berries_are_a_mine", mine=mine, box=[round(v) for v in box or ()])
+            # The map goes on counting what the detector saw.
+            entity = {**entity, "class": mine, "seen_as": "berry_bush"}
+        named.append(entity)
+    return named
 
 
 def _newest_capture(entities: Sequence[Mapping[str, object]]) -> int | None:

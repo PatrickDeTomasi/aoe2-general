@@ -69,6 +69,7 @@ _MERGED = 1.4
 # Captures that show a thing before it is believed, and that show its ground without it
 # before it is dropped.
 _BELIEVE = 2
+_MOST_SIGHTINGS = 12  # So that a wrong name can still be outvoted.
 _DROP_CANDIDATE = 2
 _DROP_BUILDING = 8
 _DROP_RESOURCE = 4
@@ -590,9 +591,14 @@ class WorldMap:
             if cell in built:
                 continue
             resource = self.resources.get(cell)
+            if resource is not None and resource.name != name and resource.sightings > 1:
+                # One misread doesn't rename a mine: what was seen more often holds.
+                resource.sightings -= 1
+                resource.misses = 0
+                continue
             if resource is None or resource.name != name:
                 resource = self.resources[cell] = Resource(name)
-            resource.sightings += 1
+            resource.sightings = min(resource.sightings + 1, _MOST_SIGHTINGS)
             resource.misses = 0
         # A tile beside one seen is not missing: the boxes move by part of a tile.
         near = {(i + a, j + b) for i, j in under for a in (-1, 0, 1) for b in (-1, 0, 1)}

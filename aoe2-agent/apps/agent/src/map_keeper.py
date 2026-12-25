@@ -72,7 +72,7 @@ def sightings(
     """What stands still in a set of detections; what the agent added itself is left out."""
     found = []
     for entity in entities:
-        name, box = entity.get("class"), entity.get("bbox")
+        name, box = entity.get("seen_as", entity.get("class")), entity.get("bbox")
         identifier = str(entity.get("id", ""))
         if (
             not isinstance(name, str)
