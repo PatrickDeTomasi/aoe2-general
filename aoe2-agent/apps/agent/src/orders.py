@@ -207,19 +207,26 @@ _SETTLE_SECONDS = {"player": 10.0, "ai": 45.0}
 
 
 def _cover_game(body: str) -> bool:
-    """Keep clicks off the army window: {"area": [left, top, right, bottom]} on the screen."""
+    """Keep clicks off the army window: {"area": [left, top, right, bottom]} on the screen,
+    and "map" the same for its map window when that is open."""
     from .hud_layout import Rect, cover
     from .window import get_game_window_rect
 
     game = get_game_window_rect()
-    try:
-        x0, y0, x1, y1 = (int(value) for value in json.loads(body)["area"])
-    except (KeyError, TypeError, ValueError):
-        cover(None)
-        return False
     left, top = (game[0], game[1]) if game else (0, 0)
-    cover(Rect(x0 - left, y0 - top, x1 - left, y1 - top))
-    return True
+    try:
+        asked = json.loads(body)
+        areas = [
+            Rect(x0 - left, y0 - top, x1 - left, y1 - top)
+            for x0, y0, x1, y1 in (
+                [int(value) for value in area]
+                for area in (asked.get("area"), asked.get("map")) if area is not None
+            )
+        ]
+    except (AttributeError, TypeError, ValueError):
+        areas = []
+    cover(*areas)
+    return bool(areas)
 
 
 class _Server(ThreadingHTTPServer):

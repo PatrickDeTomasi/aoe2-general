@@ -464,4 +464,13 @@ def _under(grid: Grid, box: Box) -> list[tuple[int, int]]:
     return [(math.floor(x), math.floor(y))]
 
 
-__all__ = ["WALL", "Grid", "Site", "fields", "fields_left", "forest_receded", "grid_of", "spots"]
+# Shared with the map of the whole match and its planner (world_map.py, build_planner.py).
+FARM, FARM_REACH = _FARM, _FARM_REACH
+cells_of, middle_of, middles, shuts_in = _cells, _middle, _middles, _shuts_in
+farm_middles, beside, for_mill, ranked_around = _farms, _beside, _for_mill, _ranked_around
+
+__all__ = [
+    "FARM", "FARM_REACH", "WALL", "Grid", "Site", "beside", "cells_of", "farm_middles", "fields",
+    "fields_left", "for_mill", "forest_receded", "grid_of", "middle_of", "middles",
+    "ranked_around", "shuts_in", "spots",
+]

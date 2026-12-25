@@ -23,7 +23,17 @@ import structlog
 from PIL import Image
 from pydantic import BaseModel
 
-from . import action_clock, base_plan, game_clock, hud_layout, roster, walls
+from . import (
+    action_clock,
+    base_plan,
+    build_planner,
+    game_clock,
+    hud_layout,
+    map_keeper,
+    roster,
+    walls,
+    world_map,
+)
 from .base_watch import BaseWatch
 from .camera_motion import MOBILE_CLASSES
 from .command_grid import CommandIcon, icon_box, icon_point, shows
@@ -329,10 +339,18 @@ def _newest_capture(entities: Sequence[Mapping[str, object]]) -> int | None:
     return max(captures, default=None)
 
 
-def set_ground_frame(screenshot: bytes) -> None:
-    """The encoded frame the detected entities came from (see `_explored`)."""
+def set_ground_frame(screenshot: bytes, enemies: frozenset[str] = frozenset()) -> None:
+    """The encoded frame the detected entities came from (see `_explored`); both go to the
+    match's map, with the IDs of what belongs to an enemy."""
     global _ground_frame
     _ground_frame = screenshot
+    if screenshot:
+        ledger = current_ledger()
+        ledger.keeper.enemy = _enemy_direction()
+        ledger.keeper.observe(
+            _detected_entities, screenshot, ledger.camera_revision, _layout(), _window_size(),
+            enemies,
+        )
 
 
 def get_detected_entities() -> list[dict]:
@@ -624,6 +642,8 @@ class _PendingPlacement:
     highest: int | None = None
     # The click's offset from the Town Center, when the Town Center was in view.
     home_offset: tuple[int, int] | None = None
+    # The tile it was clicked down on, on the match's map.
+    map_tile: base_plan.Tile | None = None
     # What it costs besides `price`, which is only reserved: a Town Center's stone.
     other_costs: Cost = ()
 
@@ -718,6 +738,15 @@ class ActionLedger:
     farm_offsets: list[tuple[int, int]] = field(default_factory=list)
     # Where the paid mills stand, from the Town Center: their fields are kept free.
     mill_offsets: list[tuple[int, int]] = field(default_factory=list)
+    # The match's map and the plan of what to build where (map_keeper.py).
+    keeper: map_keeper.MapKeeper = field(default_factory=map_keeper.MapKeeper)
+    # The planner's places offered for the building on the cursor: screen point to the
+    # building, its tile and where the choice came from.
+    map_offers: dict[tuple[int, int], tuple[str, base_plan.Tile, str]] = field(
+        default_factory=dict
+    )
+    # The tiles of the farms of the last batch clicked down without a look.
+    clicked_farms: list[base_plan.Tile] = field(default_factory=list)
     walls_drawn: int = 0
     wall_legs: set[tuple[tuple[int, int], tuple[int, int]]] = field(default_factory=set)
     gates: set[tuple[float, float]] = field(default_factory=set)  # Sides that have one.
@@ -1843,6 +1872,7 @@ def _note_pending_placement(
         ),
         noted_at=_now(),
         home_offset=_home_offset(point),
+        map_tile=_note_on_map(cls, point),
         other_costs=tuple(others),
         operation_id=current_ledger().new_operation_id(),
         preexisting_entity_ids=frozenset(
@@ -1906,6 +1936,8 @@ def _settle_pending_placements(
             + (_HOUSE_ABANDON_SECONDS if pending.is_house else _PLACEMENT_ABANDON_SECONDS)
         ):
             _note_missing_settlement(pending.building_class)
+            if pending.map_tile is not None:
+                current_ledger().keeper.refused(pending.building_class, pending.map_tile)
             outcomes.append(
                 ActionOutcome(
                     pending.operation_id,
@@ -1938,6 +1970,10 @@ def _settle_pending_placements(
                 )
             continue
         evidence = _settlement_evidence(pending, amount_now, cap_now)
+        if pending.map_tile is not None:
+            keeper = current_ledger().keeper
+            settled = keeper.paid if verdict == "confirmed" else keeper.refused
+            settled(pending.building_class, pending.map_tile)
         if verdict == "confirmed":
             if completed_house:
                 # Population capacity only rises after a house is complete.
@@ -2085,6 +2121,8 @@ def _refuse_placement(pending: _PendingPlacement) -> ActionOutcome:
     """Fail a placement the game refused, and steer the next one off its ground."""
     _note_missing_settlement(pending.building_class)
     _remember_refused(pending)
+    if pending.map_tile is not None:
+        current_ledger().keeper.refused(pending.building_class, pending.map_tile)
     log.warning(
         "build_placement_refused",
         building=pending.building_class,
@@ -2116,11 +2154,13 @@ def _remember_refused(pending: _PendingPlacement) -> None:
         _remember_refused_offset(pending.home_offset)
 
 
-def _remember_red_previews(points: Sequence[tuple[int, int]]) -> None:
-    """Remember the spots where the game drew the preview red."""
+def _remember_red_previews(building: str, points: Sequence[tuple[int, int]]) -> None:
+    """Remember the spots where the game drew the preview of `building` red."""
     for point in points:
         if (offset := _home_offset(point)) is not None:
             _remember_refused_offset(offset)
+        if (tile := _tile_of(building, point)) is not None:
+            current_ledger().keeper.refused(building, tile)
 
 
 def _remember_refused_offset(offset: tuple[int, int]) -> None:
@@ -3388,7 +3428,7 @@ async def _previewed_placement(
             _note_farm_ground(name, accepted=False)
         return (f"no visible resource or ground for the {name}", None)
     hover = await _hover_candidates(candidates, _footprint(name), capture)
-    _remember_red_previews(hover.red)
+    _remember_red_previews(name, hover.red)
     if hover.any_drawn:
         _note_farm_ground(name, accepted=hover.accepted is not None)
     if hover.accepted is not None:
@@ -4284,6 +4324,8 @@ def default_build_placement(building_key: str, *, menu: str = ECON_MENU) -> tupl
     """
     if planned := _planned_spots(menu, building_key):
         return planned[0]
+    if not _is_camp(menu, building_key) and _map_fix() is not None:
+        return None  # The planner has the last word on where buildings go.
     resource = _resource_anchor(building_key) if menu == ECON_MENU else None
     if resource is not None:
         candidates = _open_ground_candidates(resource, RESOURCE_RING_RADII)
@@ -4316,9 +4358,14 @@ def placement_candidates(building_key: str, *, menu: str = ECON_MENU) -> list[tu
     """
     name = building_class(menu, building_key)
     planned = _planned_spots(menu, building_key)
+    mapped = _map_fix() is not None
     if planned:
         apart = 2 * _footprint(name).half_width * _PLAN_SPREAD
-        planned = spread(planned, spacing=apart, limit=_PLANNED_HOVERS)
+        # With the map nothing else is tried, so more of the planner's places are.
+        limit = _PREVIEW_HOVER_LIMIT if mapped else _PLANNED_HOVERS
+        planned = spread(planned, spacing=apart, limit=limit)
+    if mapped and (planned or not _is_camp(menu, building_key)):
+        return planned
     if name == "farm" and (planned or _site() is not None or _preview_capture_fn is not None):
         # Never by guess: up to four a match lay anywhere, as the Town Center wasn't whole
         # in view and there was no plan (23 December). The plan knows every free field near a drop-off. The rest was red 40 times of 40,
@@ -4359,19 +4406,45 @@ _PLAN_SPREAD = 0.7
 _TOWN_CENTER_SHAPE = (0.57, 0.8)
 
 
+def _is_camp(menu: str, building_key: str) -> bool:
+    """Whether the building is of no use away from its resource."""
+    return menu == ECON_MENU and building_key in _RESOURCE_REQUIRED_KEYS
+
+
+def _serves(menu: str, building_key: str) -> frozenset[str]:
+    """The resources the building has to touch."""
+    if menu != ECON_MENU:
+        return frozenset()
+    if building_class(menu, building_key) == "mill" and "mill" in current_ledger().ground_watch.wanted:
+        return frozenset()  # This one is for farms, not for the berries.
+    return _BUILD_ANCHOR_CLASSES.get(building_key, frozenset())
+
+
 def _planned_spots(menu: str, building_key: str) -> list[tuple[int, int]]:
-    """Where the base plan puts the building, best first; empty without a plan for it."""
-    name, site = building_class(menu, building_key), _site()
-    if site is None or name is None or name == "town_center":
+    """Where the planner puts the building, best first, as points of the view there is.
+
+    From the match's map when the view can be laid on it. Before there is a map, from the
+    base plan of this one view; empty without either."""
+    name = building_class(menu, building_key)
+    if name is None:
+        return []
+    serves = _serves(menu, building_key)
+    found = _spots_from_the_map(name, serves)
+    if found is not None:
+        if not found and serves and building_key in _ANCHOR_OPTIONAL_KEYS:
+            found = _spots_from_the_map(name, frozenset()) or []  # No berries: for farms.
+        return found
+    return _spots_in_view(name, serves, building_key in _ANCHOR_OPTIONAL_KEYS)
+
+
+def _spots_in_view(name: str, serves: frozenset[str], optional: bool) -> list[tuple[int, int]]:
+    """The base plan of the view there is: for a match whose map is not yet begun."""
+    site = _site()
+    if site is None or name == "town_center":
         return []
     footprint, home = _footprint(name), _refusal_home()
     reach = _REFUSED_FARM_RADIUS if name == "farm" else _REFUSED_PLACEMENT_RADIUS
-    serves: frozenset[str] = frozenset()
-    if menu == ECON_MENU:
-        serves = _BUILD_ANCHOR_CLASSES.get(building_key, serves)
-    if name == "mill" and "mill" in current_ledger().ground_watch.wanted:
-        serves = frozenset()  # This one is for farms, not for the berries.
-    if building_key in _ANCHOR_OPTIONAL_KEYS and not serves & {n for n, _ in site.resources}:
+    if optional and not serves & {n for n, _ in site.resources}:
         serves = frozenset()
     found = base_plan.spots(
         site, name, _edge_of(name),
@@ -4455,6 +4528,149 @@ def _watch_ground() -> None:
 
 def _edge_of(building: str | None) -> int:
     return _FOOTPRINT_TILES.get(building or "", _DEFAULT_FOOTPRINT_TILES)
+
+
+# ---------------------------------------------------------------------------
+# The match's map: buildings are placed from it and noted on it
+# ---------------------------------------------------------------------------
+
+
+def _map_fix() -> world_map.Fix | None:
+    """Where the view there is lies on the match's map; None without a map or a clue."""
+    keeper = current_ledger().keeper
+    if not keeper.snapshot.anchored:
+        return None
+    size = _window_size()
+    # The buildings in view mostly tell; the picture is decoded only when they don't.
+    fix = keeper.locate(_detected_entities, b"", size)
+    return fix if fix is not None else keeper.locate(_detected_entities, _ground_frame, size)
+
+
+def _view_on_map(grid: base_plan.Grid) -> base_plan.Site:
+    """What the view shows, in the map's tiles."""
+    width, height = _window_size()
+    buildings: list[tuple[str, int, Box]] = []
+    resources: list[tuple[str, Box]] = []
+    villagers: list[base_plan.Tile] = []
+    for entity in _detected_entities:
+        name, box = entity.get("class"), _box_of(entity)
+        if not isinstance(name, str) or box is None:
+            continue
+        if name == "villager":
+            if 0.03 * width < box[0] < 0.97 * width and 0.05 * height < box[1]:
+                villagers.append(grid.tile(((box[0] + box[2]) / 2, box[3])))
+        elif name in MOBILE_CLASSES:
+            continue
+        elif name in _FOOTPRINT_TILES:
+            buildings.append((name, _edge_of(name), box))
+        else:
+            resources.append((name, box))
+    return base_plan.Site(grid, buildings, resources, villagers=villagers)
+
+
+def _choice(
+    name: str,
+    grid: base_plan.Grid,
+    serves: frozenset[str],
+    also: Callable[[base_plan.Tile], bool] | None,
+) -> build_planner.Choice:
+    """The planner's places for `name`, on the map: decided beforehand, or now."""
+    keeper = current_ledger().keeper
+    snapshot = keeper.snapshot
+    width, height = _window_size()
+    middle = grid.tile((width / 2, height / 2))
+    towns = [b.tile for b in snapshot.buildings if b.name == "town_center" and not b.enemy]
+    view = _view_on_map(grid)
+    return build_planner.choose(
+        snapshot, keeper.plan, name,
+        around=min(towns, key=lambda tile: math.dist(tile, middle), default=(0.0, 0.0)),
+        view=middle, standing=view.placed, cells=view.resource_tiles, serves=serves,
+        also=also, enemy=_enemy_direction(), villagers=view.villagers,
+    )
+
+
+def _spots_from_the_map(name: str, serves: frozenset[str]) -> list[tuple[int, int]] | None:
+    """The planner's places for `name` that the view shows, best first; None when the view
+    can't be laid on a map."""
+    fix = _map_fix()
+    if fix is None:
+        return None
+    started = time.perf_counter()
+    grid, footprint, home = fix.grid, _footprint(name), _refusal_home()
+    reach = _REFUSED_FARM_RADIUS if name == "farm" else _REFUSED_PLACEMENT_RADIUS
+
+    def clickable(tile: base_plan.Tile) -> bool:
+        point = grid.point(tile)
+        return _footprint_on_map(point, footprint) and _open_to_try(point, home, reach)
+
+    chosen = _choice(name, grid, serves, clickable)
+    points = [grid.point(tile) for tile in chosen.tiles]
+    ledger = current_ledger()
+    ledger.map_offers = {
+        point: offer for point, offer in ledger.map_offers.items() if offer[0] != name
+    } | {point: (name, tile, chosen.source) for point, tile in zip(points, chosen.tiles, strict=True)}
+    log.info(
+        "map_plan", building=name, spots=len(points), source=chosen.source, located=fix.how,
+        best=list(chosen.tiles[0]) if chosen.tiles else None,
+        ms=round((time.perf_counter() - started) * 1000, 1),
+    )
+    return points
+
+
+def _tile_of(building: str, point: tuple[int, int]) -> base_plan.Tile | None:
+    """The map's tile a building clicked at `point` stands on, when that can be told."""
+    offer = current_ledger().map_offers.get(point)
+    if offer is not None and offer[0] == building:
+        return offer[1]
+    if point == _NO_POINT or (fix := _map_fix()) is None:
+        return None
+    half = world_map.FOOTPRINT_TILES.get(building, _DEFAULT_FOOTPRINT_TILES) / 2
+    x, y = fix.grid.tile(point)
+    return round(x - half) + half, round(y - half) + half
+
+
+def _note_on_map(building: str, point: tuple[int, int]) -> base_plan.Tile | None:
+    """Put a building just clicked down on the map, and say whether the planner chose it."""
+    if point == _NO_POINT:
+        return None
+    ledger = current_ledger()
+    offer = ledger.map_offers.get(point)
+    tile = _tile_of(building, point)
+    if offer is not None and offer[0] == building:
+        log.info("planned_placement", building=building, tile=list(offer[1]), source=offer[2])
+    else:
+        reason = (
+            "not from the planner" if tile is not None
+            else "view not on the map" if ledger.keeper.snapshot.anchored
+            else "no map yet"
+        )
+        log.info(
+            "unplanned_placement", building=building, point=list(point),
+            tile=None if tile is None else list(tile), reason=reason,
+        )
+    if tile is not None:
+        ledger.keeper.placed(building, tile)
+    return tile
+
+
+async def _bring_planned_spot(menu: str, building_key: str) -> None:
+    """Move the view to the planner's place when the view shows none: the next Town
+    Center's lies far off."""
+    name, capture = building_class(menu, building_key), _preview_capture_fn
+    if name is None or capture is None or (fix := _map_fix()) is None:
+        return
+    # A Town Center goes where the plan has it, not where this view happens to have room.
+    if name != "town_center" and _planned_spots(menu, building_key):
+        return
+    tiles = _choice(name, fix.grid, _serves(menu, building_key), None).tiles
+    if not tiles:
+        return
+    target = fix.grid.point(tiles[0])
+    if _footprint_on_map(target, _footprint(name)):
+        return
+    log.info("view_to_planned_spot", building=name, tile=list(tiles[0]), point=list(target))
+    if await _bring_to_centre(target, capture):
+        await _spatial_refresh()
 
 
 def _site() -> base_plan.Site | None:
@@ -5238,6 +5454,8 @@ async def _handle_build(
                 builder = await _keep_as_builder(intent)
             if menu == ECON_MENU and key not in _RESOURCE_REQUIRED_KEYS:
                 await _centre_home()
+            if not _is_camp(menu, key):
+                await _bring_planned_spot(menu, key)
         # The placement is resolved from detected positions at click time. The menu keys
         # move nothing, so the view the builder was selected in serves while it is recent;
         # a detection took 1.4 s, and the game's preview judges each spot anyway.
@@ -5265,7 +5483,9 @@ async def _handle_build(
         # The key that closed the build menu went back to the Town Center. The crew was sent to
         # where the barracks had been in the view before, and nobody built it (25 December).
         if placed[-1].home_offset is None:
-            await _send_crew(building_name, placed[-1].point)
+            # A Town Center far off: the point clicked is no longer in view.
+            if building_name != "town_center" or placed[-1].map_tile is None:
+                await _send_crew(building_name, placed[-1].point)
         else:
             await _crew_to_site(building_name)
     return ActionResult(True, f"placement input issued ({intent}); awaiting evidence")
@@ -5530,6 +5750,7 @@ async def _place_farm_row(step: dict[str, object], intent: str) -> ActionResult:
             another = replace(
                 paid_first, operation_id=ledger.new_operation_id(), point=spot,
                 home_offset=_home_offset(spot), spend_revision=ledger.input_revision,
+                map_tile=_tile_of("farm", spot),
             )
             ledger.pending_placements.append(another)
             ledger.record_outcome(
@@ -5557,7 +5778,9 @@ async def _place_in_a_row(
         if not (await execute_action(press)).success:
             return first, placed, noted
     with _background_pause_fn(), _shift_held():
-        spots = [*_planned_spots(ECON_MENU, key), *_free_ground(placed[0], footprint)]
+        spots = _planned_spots(ECON_MENU, key)
+        if _map_fix() is None:
+            spots = [*spots, *_free_ground(placed[0], footprint)]
         tries = 0
         for spot in spots:
             if len(placed) == wanted or tries == wanted + _FARM_MISSES:
@@ -5567,7 +5790,7 @@ async def _place_in_a_row(
             tries += 1
             hover = await _hover_candidates([spot], footprint, capture)
             if hover.accepted is None:
-                _remember_red_previews(hover.red)
+                _remember_red_previews(building, hover.red)
                 if not hover.any_drawn:
                     break
                 continue
@@ -5575,6 +5798,7 @@ async def _place_in_a_row(
             _check_controls()
             ledger.note_economic_input()
             await _mouse_click(*_translate(*spot), "left")
+            _note_on_map(building, spot)
             placed.append(spot)
     return first, placed, noted
 
@@ -6135,6 +6359,7 @@ def _note_not_found(building: str) -> None:
     ledger.buildings_confirmed.discard(building)
     ledger.building_sightings.pop(building, None)
     ledger.building_counts.pop(building, None)
+    ledger.keeper.gone(building)
     log.warning("building_gone", building=building)
 
 
@@ -6846,6 +7071,7 @@ async def _draw_ring(intent: str) -> ActionResult:
                 continue
             await _draw_wall(kind, points[0], points[1], first=drawn + visited == 0)
             ledger.wall_legs.add((whole.start, whole.end))
+            ledger.keeper.walled(tile for tile in leg.tiles if tile not in view.blocked)
             drawn += 1
             if kind == "stone":
                 stone -= free * walls.STONE_PRICE
@@ -7465,11 +7691,14 @@ async def _click_farms(wanted: int, intent: str) -> int:
         return 0
     gap = current_ledger().farm_pace.gap
     clicked = 0
+    current_ledger().clicked_farms = []
     with _background_pause_fn(), _shift_held():
         for spot in spots:
             _check_controls()
             current_ledger().note_economic_input()
             await _mouse_click(*_translate(*spot), "left")
+            if (tile := _note_on_map("farm", spot)) is not None:
+                current_ledger().clicked_farms.append(tile)
             clicked += 1
             await _settle(gap)
     log.info("farms_clicked", placed=clicked, wanted=wanted, gap_ms=round(gap * 1000))
@@ -7492,7 +7721,7 @@ async def _place_farms(wanted: int, capture: PreviewCapture, intent: str) -> int
         for spot in _farm_spots(footprint, 2 * wanted + _FARM_MISSES):
             hover = await _hover_candidates([spot], footprint, capture)
             if hover.accepted is None:
-                _remember_red_previews(hover.red)
+                _remember_red_previews("farm", hover.red)
                 missed += 1
                 if missed >= _FARM_MISSES or not hover.any_drawn:
                     break
@@ -7500,6 +7729,7 @@ async def _place_farms(wanted: int, capture: PreviewCapture, intent: str) -> int
             _check_controls()
             current_ledger().note_economic_input()
             await _mouse_click(*_translate(*spot), "left")
+            _note_on_map("farm", spot)
             placed += 1
             missed = 0
             if placed == wanted:
@@ -7521,9 +7751,11 @@ def _shift_held() -> Iterator[None]:
 
 
 def _farm_spots(footprint: _Footprint, limit: int) -> list[tuple[int, int]]:
-    """Ground for up to `limit` farms that don't overlap: the plan's around the Town
-    Center and the mills, then what is free nearest the base."""
+    """Ground for up to `limit` farms that don't overlap: the planner's around the Town
+    Center and the mills. Only before there is a map, then what is free nearest the base."""
     taken = _planned_spots(ECON_MENU, _FARM_KEY)[:limit]
+    if _map_fix() is not None:
+        return taken
     for x, y in _free_ground(_home_anchor(), footprint):
         if len(taken) == limit:
             break
@@ -7543,6 +7775,10 @@ async def _settle_farms(
     wood = (ledger.resources or {}).get("wood")
     farms = farms_paid(wood_before, wood, price, clicks)
     paid = farms > 0
+    if not paid:  # None of them stands: their places are free again.
+        for tile in ledger.clicked_farms:
+            ledger.keeper.unplaced("farm", tile)
+    ledger.clicked_farms = []
     pace = ledger.farm_pace
     log.info(
         "farm_batch", quick=quick, gap_ms=round(pace.gap * 1000), clicked=clicks, paid=farms,

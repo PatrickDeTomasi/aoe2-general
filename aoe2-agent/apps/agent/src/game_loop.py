@@ -336,8 +336,10 @@ async def game_loop(
         memory = AgentMemory()
     memory.start_game()
     before = last_status()
+    before.pop("map", None)  # The last match's.
     publish_status({**before, "match": "starting", "stopped": None})
     ledger = ActionLedger()
+    ledger.keeper.start()  # The match's map and plan are kept beside the game.
     memory.action_ledger = ledger
     ledger_token = bind_ledger(ledger)
 
@@ -507,6 +509,7 @@ async def game_loop(
             if close is not None:
                 await close()
         finally:
+            ledger.keeper.stop()
             clear_refresh_callbacks()
             unbind_ledger(ledger_token)
 

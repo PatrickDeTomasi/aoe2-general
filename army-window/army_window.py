@@ -27,6 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from announcer import Announcer, Said, people, ranking, us_and_them, why
+from map_view import MapWindow
 from pictures import Pictures
 from real_input import Hands, game_in_front
 from voice import Voice
@@ -292,6 +293,9 @@ class Window:
             tk.Checkbutton(row, text=text, variable=var, command=self._switches, bg=BACK, fg=TEXT, takefocus=0,
                            selectcolor=PANEL, activebackground=BACK, activeforeground=TEXT,
                            font=("Segoe UI", 10)).pack(side="left")
+        self.map = MapWindow(root)
+        tk.Button(row, text="Map", command=self.map.toggle, bg=PANEL, fg=TEXT, bd=0, padx=10, takefocus=0,
+                  activebackground=GREY, activeforeground=TEXT, font=("Segoe UI", 10)).pack(side="left", padx=8)
         label(row, 9, color=DIM, text="Closing this stops the army").pack(side="right")
         root.update_idletasks()
         self._place()
@@ -400,7 +404,7 @@ class Window:
             self._tell(self.announcer.look(self.before, status, time.time()))
             self._step_aside(bool(status.get("step_aside")) and not status.get("stopped"))
             if not status.get("stopped"):
-                post("/cover", {"area": None if self.aside else self._area()})
+                post("/cover", {"area": None if self.aside else self._area(), "map": self.map.area()})
         if (status or {}).get("stopped"):
             self._ended(why(status["stopped"]))
         elif not alive:
@@ -412,10 +416,12 @@ class Window:
         if wanted and self.aside is None:
             self.aside = (self.root.winfo_x(), self.root.winfo_y())
             self.root.geometry(f"+{self.root.winfo_screenwidth() * 3}+{self.aside[1]}")
+            self.map.hide(True)
         elif not wanted and self.aside is not None:
             x, y = self.aside
             self.aside = None
             self.root.geometry(f"+{x}+{y}")
+            self.map.hide(False)
         self.root.update_idletasks()
 
     def _ended(self, note: str) -> None:
@@ -484,6 +490,7 @@ class Window:
         self.values["Idle"].configure(fg=GOLD if int(hud.get("idle_count") or 0) >= 6 else TEXT)
         self.values["People"].configure(fg=GOLD if room and room[0] >= room[1] else TEXT)
         self._draw_players(now)
+        self.map.show(now.get("map"))
         lines = []
         if self.running and now.get("goals"):
             lines.append("Doing: " + "; ".join(str(g.get("name")) for g in now["goals"][:2]))
@@ -544,6 +551,7 @@ class Window:
             x, y = self.aside or (self.root.winfo_x(), self.root.winfo_y())
             PLACE.write_text(json.dumps({"x": x, "y": y}))
         self.army.let_go()  # Before anything else.
+        self.map.close()
         self.voice.close()
         self.hands.stop()
         self.root.withdraw()
