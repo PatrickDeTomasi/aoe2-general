@@ -48,6 +48,10 @@ _FARM_REACH = 5
 # Farmers walk at most so far when no field beside a drop-off is left.
 _SPARE_REACH = 8
 _MILL_DISTANCES = (10, 11, 12, 13)
+# Beyond the walls once no ground inside is left, for a mill with room for more farms.
+_MILL_OUTSIDE = (14, 15, 16, 17, 18, 19, 20)
+_LEAST_FIELDS, _LEAST_FIELDS_OUTSIDE = 4, 6
+_OUTSIDE_COST = 20.0
 _WALL_RADIUS = 10.5
 # The ring of walls (walls.py) stands at 13.
 _WALL_NEAREST, _WALL_FARTHEST = 7.0, 12.0
@@ -359,15 +363,21 @@ def forest_receded(site: Site, edge: int, camps: int, trees: frozenset[str]) -> 
 
 
 def _for_mill(site: Site, allowed: Callable[[tuple[int, int]], bool]) -> list[Tile]:
-    """A mill for farms: where most of its eight fit, away from the enemy."""
+    """A mill for farms: where most of its eight fit, away from the enemy.
+
+    Four mills went into gaps of the town where hardly a farm fits. From minute 22 on 12
+    farmed and 36 cut wood, with 650 of it in the bank (25 December)."""
     ranked: list[tuple[float, Tile]] = []
-    for middle in _middles(2, _MILL_DISTANCES[-1]):
-        if max(abs(middle[0]), abs(middle[1])) not in _MILL_DISTANCES or not site.free(middle, 2):
+    for middle in _middles(2, _MILL_OUTSIDE[-1]):
+        away = max(abs(middle[0]), abs(middle[1]))
+        outside = away in _MILL_OUTSIDE
+        if not (outside or away in _MILL_DISTANCES) or not site.free(middle, 2):
             continue
         farms = [(middle[0] + x, middle[1] + y) for x, y in _AROUND_MILL]
         fit = sum(site.free(farm, _FARM) and allowed(site.grid.point(farm)) for farm in farms)
-        if fit >= 3:
+        if fit >= (_LEAST_FIELDS_OUTSIDE if outside else _LEAST_FIELDS):
             score = math.hypot(*middle) - 2 * fit + 0.5 * _towards(site.enemy, middle)
+            score += _OUTSIDE_COST if outside else 0.0
             ranked.append((score, middle))
     return [middle for _score, middle in sorted(ranked)]
 

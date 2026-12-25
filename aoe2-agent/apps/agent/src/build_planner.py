@@ -395,7 +395,9 @@ def choose(
         villagers=villagers,
     )
     ranked = rank(snapshot, site, building, serves=serves, around=around, also=also)
-    if not ranked and not serves and building != "farm" and not building.endswith("_camp"):
+    # A mill in just any gap feeds no farms.
+    anywhere = building not in ("farm", "mill") and not building.endswith("_camp")
+    if not ranked and not serves and anywhere:
         ranked = any_ground(snapshot, site, building, around=around, also=also)
     return Choice([(x + around[0], y + around[1]) for x, y in ranked], "on_demand")
 

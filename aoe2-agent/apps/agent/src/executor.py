@@ -7235,6 +7235,7 @@ _MOST_RINGS = 5
 # The army window asks for news twice a second.
 _ASIDE_LOOKS, _ASIDE_LOOK_SECONDS = 15, 0.1
 _WALLS_RETRY_SECONDS = 20.0
+_STONE_FOR_TOWN_CENTER = 100
 _WALL_KEYS: Mapping[walls.Material, str] = MappingProxyType({"stone": "d", "palisade": "s"})
 _GATE_KEY, _GATE_NUDGE = "x", 5
 _DRAG_STEP_SECONDS = 0.05  # Three frames at 60 a second. It was 0.12: 0.7 s for each line.
@@ -7306,6 +7307,10 @@ async def _draw_ring(intent: str) -> ActionResult:
     bank = ledger.resources or {}
     stone, wood = _to_int(bank.get("stone", 0)), _to_int(bank.get("wood", 0))
     operation, begun = ledger.new_operation_id(), stone + wood
+    if not ledger.building_counts.get("town_center"):
+        # The second Town Center asks for 100: with 20 left after the ring none was built in
+        # eleven minutes of the Castle Age (25 December). Palisades close the rest.
+        stone = max(stone - _STONE_FOR_TOWN_CENTER, 0)
     log.info("walls_begun", builders=builders, enemy=enemy, stone=stone, wood=wood)
     # A line drawn twice lay a tile beside the first and doubled the wall (match OO). All
     # are drawn again only when none is missing, for the gaps that felled trees leave.

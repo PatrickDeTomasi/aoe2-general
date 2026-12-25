@@ -103,7 +103,7 @@ def test_a_ring_is_drawn_with_shift_after_the_first_line(monkeypatch, fake_pyaut
     monkeypatch.setattr(ex, "_drag_mouse", drag)
     result = _run(ex._handle_build_walls({}, "walls"))
     ex.set_preview_capture_fn(None)
-    assert result.success and len(lines) >= 6
+    assert result.success and len(lines) >= 5  # The other lines wait for wood: 100 stone stay.
     assert [held for *_, held in lines] == [False, *[True] * (len(lines) - 1)]
     assert ledger.walls_drawn == 1 and ex.ledger_policy_state().walls_drawn == 1
 

@@ -315,3 +315,17 @@ def test_orders_keep_off_the_map_window_too(monkeypatch):
         assert not orders._cover_game('{"area": null}') and not hud_layout.covered()
     finally:
         hud_layout.cover(None)
+
+
+def test_a_mill_for_farms_goes_where_farms_fit_or_nowhere():
+    """Four went into gaps of the town, and 12 farmed from minute 22 to 33 (25 December)."""
+    ring = [("house", (float(x), float(y))) for x in range(-13, 14, 3) for y in range(-13, 14, 3)
+            if max(abs(x), abs(y)) >= 7]
+    full = _snapshot(resources={}, buildings=ring)
+    x, y = build_planner.choose(full, build_planner.Plan(), "mill").tiles[0]
+    ground = build_planner.site_of(full)
+    assert sum(ground.free((x + i, y + j), 3) for i, j in base_plan._AROUND_MILL) >= 4
+    forest = {(i, j): "tree" for i in range(-30, 31) for j in range(-30, 31)
+              if max(abs(i), abs(j)) > 6}
+    closed = _snapshot(resources=forest)
+    assert not build_planner.choose(closed, build_planner.Plan(), "mill").tiles
