@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -14,8 +15,11 @@ import structlog
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine
+    from http.server import ThreadingHTTPServer
 
     import numpy as np
+    from detection.inference.detector import EntityDetector
+    from detection.inference.remote_detector import RemoteDetector
 
     from .game_profile import GameProfile
     from .loops.snapshot import FramePipe
@@ -25,7 +29,7 @@ if TYPE_CHECKING:
     from .providers.executor_provider import ExecutorProvider
     from .providers.policy import PolicyAdvisor
 
-from . import game_clock, scoreboard
+from . import game_clock, match_start, scoreboard
 from .action_clock import timed
 from .config import config
 from .control import follow_control
@@ -62,7 +66,8 @@ from .match_setup import finish, first_villagers, select_town_center, wait_for_p
 from .match_watch import watch_match
 from .memory import AgentMemory
 from .models import validate_actions
-from .orders import publish_status
+from .opening_burst import play_opening
+from .orders import publish_status, start_server
 from .policy.civilization import BASE_GAME, civilization_named
 from .providers.strategist import StrategistProvider, get_default_goals
 from .resource_ocr import warm_up_ocr
@@ -208,6 +213,7 @@ def _build_context(
     detector_factory: DetectorFactory | None,
     ledger: ActionLedger,
     profile: GameProfile | None,
+    load_detector: bool = True,
 ) -> LoopContext:
     """Everything the clocks share, wired to the real game."""
     log_dir = Path(config.log_dir)
@@ -226,7 +232,7 @@ def _build_context(
         goal_manager=goal_manager,
         goal_logger=GoalLogger(log_dir),
         source=GameSource(
-            detector=(detector_factory or init_detector)() if use_detection else None,
+            detector=(detector_factory or init_detector)() if use_detection and load_detector else None,
             overlay=overlay,
             screenshots_dir=screenshots_dir,
             ledger=ledger,
@@ -277,12 +283,18 @@ async def _run_clocks(
     provider: ExecutorProvider,
     policy_advisor: PolicyAdvisor,
     follow: Coroutine[object, object, None] | None = None,
+    server: ThreadingHTTPServer | None = None,
 ) -> None:
     """Run the clocks until one of them ends the game, then stop the rest."""
     tasks = [
         asyncio.create_task(perceive_loop(ctx), name="perceive"),
         asyncio.create_task(act_loop(ctx, policy_advisor), name="act"),
-        asyncio.create_task(deliberate_loop(ctx, strategist, provider), name="deliberate"),
+        asyncio.create_task(
+            deliberate_loop(ctx, strategist, provider)
+            if server is None
+            else deliberate_loop(ctx, strategist, provider, server),
+            name="deliberate",
+        ),
         asyncio.create_task(_stop_on_budget(ctx), name="budget"),
         asyncio.create_task(_stop_with_window(ctx), name="window"),
     ]
@@ -333,6 +345,11 @@ async def game_loop(
     ctx: LoopContext | None = None
     clocks_started = False
     window_watch: asyncio.Task[None] | None = None
+    # For the opening: the detector loads while the match is waited for, and the orders
+    # server listens, so that the player can take over from the first key on.
+    loading: asyncio.Task[EntityDetector | RemoteDetector | None] | None = None
+    server: ThreadingHTTPServer | None = None
+    run_info: asyncio.Task[None] | None = None
     try:
         if game_platform() == "macos" and (missing := _missing_macos_permissions()):
             log.error("macos_permission_missing", missing=missing, fix=_PERMISSION_FIX)
@@ -349,6 +366,8 @@ async def game_loop(
             _request_stop(ctx, memory, "game_profile")
             return memory
         _use_profile(profile, ledger)
+        if use_detection and game_platform() == "windows" and is_game_running():
+            loading = asyncio.create_task(asyncio.to_thread(detector_factory or init_detector))
         ctx = _build_context(
             memory,
             use_detection=use_detection,
@@ -358,6 +377,7 @@ async def game_loop(
             detector_factory=detector_factory,
             ledger=ledger,
             profile=profile,
+            load_detector=loading is None,
         )
         control = ctx.control
         ledger.may_take_front = lambda: control.may_take_front
@@ -377,7 +397,9 @@ async def game_loop(
             time_budget=time_budget,
             memories=len(memory.memories_loaded),
         )
-        await asyncio.to_thread(log_run_info)
+        run_info = asyncio.create_task(asyncio.to_thread(log_run_info))
+        if loading is None:  # Otherwise it must not hold up the first key.
+            await run_info
         if stop_if_closed(ctx):
             return memory
         relative_zoom = True
@@ -390,16 +412,38 @@ async def game_loop(
         in_windows_game = (
             game_platform() == "windows" and is_game_running() and ensure_game_focused()
         )
-        if in_windows_game and not await _unless_stopped(ctx, wait_for_play(_look)):
-            if stop_if_closed(ctx):
-                return memory
-            log.error("game_menu_open", fix="close the game's menu or popup, then start the agent")
-            _request_stop(ctx, memory, "menu_open")
-            return memory
-        first = None
+        start = None
         if in_windows_game:
             scoreboard.forget()
             game_clock.forget()
+        if in_windows_game and loading is not None:
+            server = start_server(control=control)
+            match_start.warm_up()
+            start = await match_start.wait_for_match(lambda: stop_if_closed(ctx))
+            if start is None:
+                if not stop_if_closed(ctx):
+                    _request_stop(ctx, memory, "no_match")
+                return memory
+            if start.witnessed:
+                memory.game_start_time = datetime.now(UTC)  # The waiting is no game time.
+        # A match that has just begun is opened blind; any other is looked at first.
+        opened = None
+        if start is not None and start.fresh:
+            opened = await play_opening(ctx, start, lambda: _take_detector(ctx, loading))
+        if loading is not None:
+            await _take_detector(ctx, loading)
+        first = None
+        if opened is not None:
+            first = await _look()  # The Town Center is selected: it names who plays.
+        elif in_windows_game:
+            if not await _unless_stopped(ctx, wait_for_play(_look)):
+                if stop_if_closed(ctx):
+                    return memory
+                log.error(
+                    "game_menu_open", fix="close the game's menu or popup, then start the agent"
+                )
+                _request_stop(ctx, memory, "menu_open")
+                return memory
             asked = time.monotonic()
             first = await select_town_center(_look, _presser(ctx))
             begun = not stop_if_closed(ctx) and await first_villagers(first, _presser(ctx))
@@ -408,23 +452,25 @@ async def game_loop(
             )
         if stop_if_closed(ctx):
             return memory
-        # Before the first frame on purpose: the scout explores during the
-        # slowest perception pass of the game (engine warm-up).
-        if in_windows_game:
-            # Zooming in is relative, and an earlier run or the player may have zoomed.
-            await _presser(ctx)("backspace", ("ctrl",), "Reset the zoom")
-        if stop_if_closed(ctx):
-            return memory
-        await ctx.actuator.execute(
-            validate_actions(get_ground_commands(1, relative_zoom=relative_zoom))
-        )
+        if opened is None or not opened.zoomed:
+            # Before the first frame on purpose: the scout explores during the
+            # slowest perception pass of the game (engine warm-up).
+            if in_windows_game:
+                # Zooming in is relative, and an earlier run or the player may have zoomed.
+                await _presser(ctx)("backspace", ("ctrl",), "Reset the zoom")
+            if stop_if_closed(ctx):
+                return memory
+            await ctx.actuator.execute(
+                validate_actions(get_ground_commands(1, relative_zoom=relative_zoom))
+            )
         clocks_started = True
         follow = (
             _follow_match(ctx, first, before, keep_civilization=profile is not None)
             if first is not None
             else None
         )
-        await _run_clocks(ctx, StrategistProvider(), provider, policy_advisor, follow)
+        listening = {} if server is None else {"server": server}
+        await _run_clocks(ctx, StrategistProvider(), provider, policy_advisor, follow, **listening)
     except KeyboardInterrupt:
         log.info("game_loop_interrupted")
         _request_stop(ctx, memory, "interrupted")
@@ -443,6 +489,12 @@ async def game_loop(
     finally:
         if window_watch is not None:
             window_watch.cancel()
+        if server is not None and not clocks_started:
+            server.shutdown()
+        for task in (loading, run_info):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
         try:
             if not clocks_started:
                 await policy_advisor.aclose()
@@ -459,6 +511,14 @@ async def game_loop(
             unbind_ledger(ledger_token)
 
     return memory
+
+
+async def _take_detector(
+    ctx: LoopContext, loading: asyncio.Task[EntityDetector | RemoteDetector | None] | None
+) -> None:
+    """Give perception the detector that loaded meanwhile; a failed load raises here."""
+    if loading is not None and isinstance(ctx.source, GameSource):
+        ctx.source.use_detector(await loading)
 
 
 async def _close_out(

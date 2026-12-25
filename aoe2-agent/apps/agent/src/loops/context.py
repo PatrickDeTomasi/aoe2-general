@@ -14,6 +14,7 @@ import structlog
 
 from ..control import Control
 from ..match_watch import MatchWatch
+from ..opening_metrics import OpeningMetrics
 from ..policy.controller import AgentController
 from ..turn_timing import LatencyRecorder
 from .snapshot import FramePipe
@@ -56,6 +57,8 @@ class LoopContext:
     control: Control = field(default_factory=Control)
     # Whether the Dark Age follows the fixed build order. Scripted scenarios choose.
     fixed_opening: bool = True
+    # What the match's first minutes were worth; idle unless it was joined at its start.
+    opening: OpeningMetrics = field(default_factory=OpeningMetrics)
     time_budget: float | None = None
     max_iterations: int | None = None
 

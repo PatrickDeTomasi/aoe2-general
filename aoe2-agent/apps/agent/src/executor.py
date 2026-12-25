@@ -8540,6 +8540,97 @@ _ACTION_HANDLERS: dict[
 # ---------------------------------------------------------------------------
 
 
+# The opening's blind inputs (opening_burst.py). The same refusals as any action, but no
+# pause and no cursor move after each: at the start of a match keys go out in a row.
+
+
+async def opening_press(
+    key: str, modifiers: Sequence[str] = (), *, intent: str, **notes: object
+) -> bool:
+    """One key press of the opening; False when it was not sent."""
+    _refresh_input_geometry()
+    if _withheld_input():
+        return False
+    action = {"key": key, "modifiers": list(modifiers), **notes}
+    return (await _handle_press(action, intent)).success
+
+
+async def opening_scroll(clicks: int, intent: str) -> bool:
+    """Zoom with the wheel, the cursor at the middle of the game."""
+    _refresh_input_geometry()
+    if _withheld_input():
+        return False
+    return (await _handle_scroll({"clicks": clicks}, intent)).success
+
+
+def opening_cursor_home() -> None:
+    """Put the cursor at the middle of the game: left at an edge it scrolls the view."""
+    rect = _refresh_input_geometry()
+    if rect and not current_ledger().player_plays:
+        width, height = _size_of(rect)
+        pyautogui.moveTo(*_translate(width // 2, height // 2))
+
+
+async def opening_click(
+    point: tuple[int, int], intent: str, *, order: bool = False, shift: bool = False
+) -> bool:
+    """Select what is at `point`, or with `order` send the selection there; `shift` adds
+    to the selection, or queues the order behind the one under way.
+
+    Selecting spends nothing and moves no camera, so the resources just read still hold.
+    """
+    _refresh_input_geometry()
+    if _withheld_input() or not _layout().on_map(point):
+        return False
+    x, y = _translate(*point)
+    if order:
+        current_ledger().note_input()
+    else:
+        current_ledger().note_menu_key()
+    button = _command_button if order else "left"
+    if shift:
+        with _shift_held():
+            await _mouse_click(x, y, button)
+    else:
+        await _mouse_click(x, y, button)
+    log.info("opening_click", x=point[0], y=point[1], order=order, shift=shift, intent=intent)
+    return True
+
+
+async def opening_place_house(intent: str) -> ActionResult:
+    """Put a house where the preview is green, the build menu being open. The ground in
+    view is as it was looked at: only the camera can change that, and it has not moved."""
+    _refresh_input_geometry()
+    if withheld := _withheld_input():
+        return withheld
+    return await _handle_click(
+        {
+            "type": "click",
+            "auto_placement": True,
+            "building_key": BY_ID["build_house"].key,
+            "ground_in_view": current_ledger().camera_revision,
+        },
+        intent,
+    )
+
+
+def opening_villager_orders(count: int) -> int:
+    """Note `count` villagers against the resources just read, before their keys."""
+    return len(_note_training_orders("villager", count))
+
+
+def opening_builder(group: str) -> None:
+    """Keep the control group just written as a builder who is busy with a house."""
+    current_ledger().builders[group] = _now() + _construction_seconds(_HOUSE_CLASS)
+
+
+def opening_gather_points(kind: ResourceKind) -> None:
+    """The Town Center's gather point was just set on `kind`: don't set it again at once."""
+    ledger = current_ledger()
+    ledger.gather_points = GatherPoints(kind, kind, _now(), 0, 0)
+    ledger.defer_action(GATHER_POINTS, _OPENING_GATHER_RETRY_SECONDS, "just set")
+
+
 async def execute_action(action: dict[str, object] | Action) -> ActionResult:
     """Execute a single action from LLM output."""
     # Normalize to dict — isinstance(BaseModel) narrows the type for pyright,
