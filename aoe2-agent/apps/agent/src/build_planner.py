@@ -43,6 +43,7 @@ _GRID = base_plan.Grid((0.0, 0.0), 96.0)  # Any will do: the rules rank tiles.
 _HOME_REACH = 30
 _FARMS_PLANNED = 12
 _HOUSES_PLANNED = 6
+_FARMS_BEFORE_NEXT_MILL = 6  # With fewer fields left the next mill is planned.
 _ALTERNATES = 8
 _CAMP_NEAR = 4  # A camp within so many tiles of a resource serves it.
 _BERRIES_NEAR = 14
@@ -225,6 +226,13 @@ def rank(
         x, y = site.grid.tile(point)
         return fits((round(x * 2) / 2, round(y * 2) / 2))
 
+    def open_field(point: tuple[int, int]) -> bool:
+        # Only the mill has to lie in the view: its fields beyond the edge counted for
+        # nothing, and three mills in a row were refused (25 December).
+        x, y = site.grid.tile(point)
+        there = (round(x * 2) / 2 + around[0], round(y * 2) / 2 + around[1])
+        return open_ground(snapshot, there, 3)
+
     if building == "town_center":
         return town_center_spots(snapshot)
     if building == "farm":
@@ -234,7 +242,7 @@ def rank(
     elif building in ("lumber_camp", "mining_camp"):
         return []
     elif building == "mill":
-        ranked = base_plan.for_mill(site, allowed)
+        ranked = base_plan.for_mill(site, open_field)
     else:
         ranked = base_plan.ranked_around(site, building, edge)
     ranked = [tile for tile in ranked if fits(tile)]
@@ -522,6 +530,9 @@ def make_plan(
         if ranked := rank(snapshot, site(), building, serves=serves, seen=seen):
             reserve(building, ranked[0], reason)
 
+    def spots_of(building: str) -> list[Tile]:
+        return [spot.tile for spot in spots if spot.building == building]
+
     start = site()
     standing = start.placed
     counts: dict[str, int] = {}
@@ -541,6 +552,12 @@ def make_plan(
     trees = found.get("tree", [])
     if trees and not _near_one("lumber_camp", trees, standing):
         first("lumber_camp", "at the forest", SERVES["lumber_camp"])
+    # The next mill's ground is kept before the houses take it.
+    if counts.get("mill") and len(spots_of("farm")) < _FARMS_BEFORE_NEXT_MILL:
+        first("mill", "for more farms")
+        for mill in spots_of("mill")[-1:]:
+            for ground in base_plan.mill_fields(mill):
+                fields.update(base_plan.cells_of(ground, 3))
     for _ in range(_HOUSES_PLANNED):
         first("house", "in the wall of houses")
     for mine in ("gold_mine", "stone_mine"):

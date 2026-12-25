@@ -481,7 +481,7 @@ def _age_up_ready(action_id: str, state: PolicyState) -> bool:
 
 
 # What feeds and houses the town may use the wood farms need to replant themselves.
-_BEFORE_RESEEDING = frozenset({"farm", "house", "mill", "lumber_camp", "mining_camp"})
+_BEFORE_RESEEDING = frozenset({"town_center", "farm", "house", "mill", "lumber_camp", "mining_camp"})
 
 
 # So many farms wear out one after another, and each needs its 60 wood at that moment.

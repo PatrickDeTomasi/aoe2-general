@@ -21,7 +21,7 @@ def _step(**change):
 
 
 def test_the_army_gets_its_upgrades_before_more_soldiers():
-    assert _step() == "research_elite_skirmisher"
+    assert _step(building_counts={"town_center": 1}) == "research_elite_skirmisher"
 
 
 def test_a_villager_is_always_on_order():
@@ -30,7 +30,7 @@ def test_a_villager_is_always_on_order():
 
 def test_soldiers_come_before_a_town_center_while_few_stand():
     poor = {"gold": 0, "food": 200, "wood": 500}
-    assert _step(**poor, population=45) == "train_spearman"
+    assert _step(**poor, population=42) == "train_spearman"
     assert _step(**poor) == "build_town_center"
     assert _step(**{**poor, "stone": 0}) == "train_spearman"
 
@@ -44,3 +44,12 @@ def test_spearmen_and_skirmishers_take_turns():
     poor = {"wood": 300, "gold": 0, "stone": 0, "population": 45}
     assert _step(**poor, units_bought={"spearman": 4, "skirmisher": 3}) == "train_skirmisher"
     assert _step(**poor, units_bought={"spearman": 3, "skirmisher": 3}) == "train_spearman"
+
+
+def test_the_wood_is_saved_for_the_second_town_center():
+    """Soldiers and upgrades took it in three matches; 130 stone lay there for nothing."""
+    saving = {"wood": 150, "gold": 0, "stone": 130, "food": 400}
+    assert _step(**saving) not in ("train_spearman", "train_skirmisher", "build_farm", None)
+    assert _step(**saving, building_counts={"town_center": 1}) == "train_spearman"
+    assert _step(**saving, under_attack=True) == "train_spearman"
+    assert _step(**{**saving, "wood": 400}) == "build_town_center"

@@ -329,3 +329,35 @@ def test_a_mill_for_farms_goes_where_farms_fit_or_nowhere():
               if max(abs(i), abs(j)) > 6}
     closed = _snapshot(resources=forest)
     assert not build_planner.choose(closed, build_planner.Plan(), "mill").tiles
+
+
+def _full_town():
+    """The Town Center's fields and the first mill's are all taken."""
+    mill = (0.0, 11.0)
+    taken = [("farm", tile) for tile in base_plan._AROUND_TOWN_CENTER]
+    taken += [("farm", tile) for tile in base_plan.mill_fields(mill) if abs(tile[1]) > 5.5]
+    return [("mill", mill), *taken]
+
+
+def test_the_next_mill_is_planned_and_its_fields_are_kept_free(monkeypatch):
+    monkeypatch.setattr(build_planner, "_FARMS_BEFORE_NEXT_MILL", 99)
+    plan = build_planner.make_plan(_snapshot(buildings=_full_town()))
+    mills = [spot.tile for spot in plan.spots if spot.building == "mill"]
+    assert len(mills) == 1
+    kept = {cell for field in base_plan.mill_fields(mills[0]) for cell in _cells(field, 3)}
+    for spot in plan.spots:
+        if spot.building not in ("mill", "farm", "town_center"):
+            assert not kept & _cells(spot.tile, spot.edge), spot
+
+
+def test_no_second_mill_is_planned_while_fields_are_left():
+    plan = build_planner.make_plan(_snapshot(buildings=[("mill", (0.0, 11.0))]))
+    assert not plan.tiles_for("mill") or "mill" not in {s.building for s in plan.spots}
+
+
+def test_a_mill_in_view_counts_its_fields_beyond_the_edge():
+    snapshot = _snapshot(resources={})
+    plan = build_planner.Plan()
+    spot = build_planner.choose(snapshot, plan, "mill").tiles[0]
+    seen = build_planner.choose(snapshot, plan, "mill", also=lambda tile: tile == spot)
+    assert seen.tiles == [spot]

@@ -12,6 +12,7 @@ so it always knows the obstacles found since, and what the last age added.
 
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -253,6 +254,11 @@ def fields(site: Site) -> list[Tile]:
     return [*_AROUND_TOWN_CENTER, *around_mills]
 
 
+def mill_fields(middle: Tile) -> list[Tile]:
+    """The places for farms around a mill at `middle`."""
+    return [(middle[0] + x, middle[1] + y) for x, y in _AROUND_MILL]
+
+
 def _spare_fields(site: Site) -> list[Tile]:
     """Every other place a short walk from the Town Center or a mill, the nearest first.
 
@@ -368,13 +374,17 @@ def _for_mill(site: Site, allowed: Callable[[tuple[int, int]], bool]) -> list[Ti
     Four mills went into gaps of the town where hardly a farm fits. From minute 22 on 12
     farmed and 36 cut wood, with 650 of it in the bank (25 December)."""
     ranked: list[tuple[float, Tile]] = []
+
+    @functools.cache  # Mills side by side share most of their fields.
+    def is_field(farm: Tile) -> bool:
+        return site.free(farm, _FARM) and allowed(site.grid.point(farm))
+
     for middle in _middles(2, _MILL_OUTSIDE[-1]):
         away = max(abs(middle[0]), abs(middle[1]))
         outside = away in _MILL_OUTSIDE
         if not (outside or away in _MILL_DISTANCES) or not site.free(middle, 2):
             continue
-        farms = [(middle[0] + x, middle[1] + y) for x, y in _AROUND_MILL]
-        fit = sum(site.free(farm, _FARM) and allowed(site.grid.point(farm)) for farm in farms)
+        fit = sum(map(is_field, mill_fields(middle)))
         if fit >= (_LEAST_FIELDS_OUTSIDE if outside else _LEAST_FIELDS):
             score = math.hypot(*middle) - 2 * fit + 0.5 * _towards(site.enemy, middle)
             score += _OUTSIDE_COST if outside else 0.0
@@ -481,6 +491,6 @@ farm_middles, beside, for_mill, ranked_around = _farms, _beside, _for_mill, _ran
 
 __all__ = [
     "FARM", "FARM_REACH", "WALL", "Grid", "Site", "beside", "cells_of", "farm_middles", "fields",
-    "fields_left", "for_mill", "forest_receded", "grid_of", "middle_of", "middles",
+    "fields_left", "for_mill", "forest_receded", "grid_of", "middle_of", "middles", "mill_fields",
     "ranked_around", "shuts_in", "spots",
 ]

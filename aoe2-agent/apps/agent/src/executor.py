@@ -4761,7 +4761,10 @@ async def _bring_planned_spot(menu: str, building_key: str) -> None:
     # A Town Center goes where the plan has it, not where this view happens to have room.
     if name != "town_center" and _planned_spots(menu, building_key):
         return
-    tiles = _choice(name, fix.grid, _serves(menu, building_key), None).tiles
+    serves = _serves(menu, building_key)
+    tiles = _choice(name, fix.grid, serves, None).tiles
+    if not tiles and serves and building_key in _ANCHOR_OPTIONAL_KEYS and not _young_town():
+        tiles = _choice(name, fix.grid, frozenset(), None).tiles  # No berries: for farms.
     if not tiles:
         return
     target = fix.grid.point(tiles[0])
@@ -5497,6 +5500,8 @@ async def _handle_build(
     selection_index = 1 if steps[0]["type"] == "detect" else 0
     if ready:
         steps, selection_index = build_menu_steps(key, intent, menu=menu), -1
+        if not _is_camp(menu, key):
+            await _bring_planned_spot(menu, key)
     elif selection_index and building_name != "farm" and (builder := _free_builder()):
         select: dict[str, object] = {
             "type": "press", "key": builder, "rescan": True, "selection_only": True,
