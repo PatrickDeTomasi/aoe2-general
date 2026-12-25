@@ -1,10 +1,12 @@
 """Run: ..\\aoe2-agent\\.venv\\Scripts\\python -m pytest test_army_window.py"""
 import queue
 import random
+import tkinter as tk
 from types import SimpleNamespace
 
 from announcer import BANTER_EVERY, LINES, Announcer
 import army_window
+import map_view
 from army_window import Touches, Window
 from real_input import _KEYBOARD, _MOUSE, Hands, _MouseData
 
@@ -147,10 +149,12 @@ def test_the_window_steps_aside_and_comes_back():
     moves = []
     root = SimpleNamespace(winfo_x=lambda: 1454, winfo_y=lambda: 60, winfo_screenwidth=lambda: 1920,
                            geometry=moves.append, update_idletasks=lambda: None)
-    window = SimpleNamespace(root=root, aside=None)
+    hidden = []
+    window = SimpleNamespace(root=root, aside=None, map=SimpleNamespace(hide=hidden.append))
     for wanted in (False, True, True, False, False):
         Window._step_aside(window, wanted)
     assert moves == ["+5760+60", "+1454+60"] and window.aside is None
+    assert hidden == [True, False]  # The map goes with it.
 
 
 def test_the_first_start_after_installing_needs_no_logs_folder(tmp_path, monkeypatch):
@@ -160,3 +164,51 @@ def test_the_first_start_after_installing_needs_no_logs_folder(tmp_path, monkeyp
     army = army_window.Army(practice=False)
     assert army.start() is None
     assert army.log.exists()
+
+
+MAP = {
+    "version": 3, "bounds": [-60, -60, 60, 60], "explored": [[y, -8, 8] for y in range(-8, 9)],
+    "water": [[9, 0, 3]], "resources": {"tree": [[-7, -8, -5]], "gold_mine": [[6, 5, 6]]},
+    "walls": [[-9, -3, 3]], "ring": [[13, -13, 13]],
+    "buildings": [["town_center", 0.0, 0.0, 4, "standing", 0], ["farm", 3.5, 0.5, 3, "placed", 0]],
+    "planned": [[1, "house", -5.0, 3.0, 2], [2, "town_center", 24.0, -2.0, 4]],
+}
+
+
+def test_the_map_has_the_ground_the_buildings_and_the_plan_in_order():
+    drawn = map_view.shapes(MAP, 400, 300)
+    fills = {s.fill for s in drawn if isinstance(s, map_view.Shape)}
+    assert {map_view.GROUND, map_view.WALL, map_view.BUILDING_COLORS["town_center"],
+            map_view.RESOURCE_COLORS["gold_mine"]} <= fills
+    assert [label.text for label in drawn if isinstance(label, map_view.Label)][-2:] == ["1", "2"]
+    # The base and all that is planned fit on the canvas.
+    points = [s.points for s in drawn if isinstance(s, map_view.Shape) and s.dashed]
+    assert all(0 <= x <= 400 and 0 <= y <= 300 for p in points for x, y in zip(p[::2], p[1::2]))
+
+
+def test_the_map_window_opens_draws_and_closes_without_showing(monkeypatch):
+    root = tk.Tk()
+    root.withdraw()
+    toplevel = tk.Toplevel
+
+    def unseen(master):
+        window = toplevel(master)
+        window.withdraw()
+        return window
+
+    monkeypatch.setattr(map_view.tk, "Toplevel", unseen)
+    monkeypatch.setattr(map_view.MapWindow, "_keep_out_of_sight", lambda self: None)
+    try:
+        view = map_view.MapWindow(root)
+        view.show(MAP)  # Closed: only kept.
+        view.toggle()
+        view.canvas.winfo_width, view.canvas.winfo_height = lambda: 400, lambda: 300
+        view.show(None)
+        drawn = len(view.canvas.find_all())
+        view.show(MAP)  # Nothing changed: not drawn again.
+        assert drawn and len(view.canvas.find_all()) == drawn
+        assert view.area() is None  # Not on the screen, so it covers nothing.
+        view.toggle()
+        assert not view.shown
+    finally:
+        root.destroy()
