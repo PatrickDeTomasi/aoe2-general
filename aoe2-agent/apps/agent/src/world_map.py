@@ -652,6 +652,13 @@ class WorldMap:
         self.refused.append((tile, FOOTPRINT_TILES.get(name, 3), now + _REFUSED_SECONDS))
         self.version += 1
 
+    def unplace(self, name: str, tile: Tile) -> None:
+        """A click that paid for nothing: what was noted there comes off, the ground stays open."""
+        building = self.at(name, tile)
+        if building is not None and building.status == "placed":
+            self.buildings.remove(building)
+            self.version += 1
+
     def forget(self, name: str) -> None:
         """A building the game no longer has: the one missed longest of its kind."""
         standing = [b for b in self.buildings if b.name == name]

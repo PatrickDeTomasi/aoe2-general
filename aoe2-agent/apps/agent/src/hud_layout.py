@@ -164,20 +164,20 @@ class HudLayout:
         return replace(self, overlays=())
 
 
-_cover: Rect | None = None
+_covers: tuple[Rect, ...] = ()
 _aside = False
 
 
-def cover(area: Rect | None) -> None:
-    """Note where another window, such as the army window, lies over the game: clicks
+def cover(*areas: Rect | None) -> None:
+    """Note where other windows, the army window and its map, lie over the game: clicks
     there would not reach it. In frame pixels."""
-    global _cover
-    _cover = area
+    global _covers
+    _covers = tuple(area for area in areas if area is not None)
 
 
 def covered() -> bool:
     """Whether another window lies over the game."""
-    return _cover is not None
+    return bool(_covers)
 
 
 def ask_aside(wanted: bool) -> None:
@@ -196,7 +196,7 @@ def hud_layout_for(width: int, height: int) -> HudLayout:
     # Room for eight players hid the stone of a game with three.
     players = len(listed.players) if listed is not None else 0
     layout = _layout(width, height, scale_for(width, height), players or _MOST_PLAYERS)
-    return layout if _cover is None else replace(layout, overlays=(*layout.overlays, _cover))
+    return replace(layout, overlays=(*layout.overlays, *_covers)) if _covers else layout
 
 
 @functools.cache

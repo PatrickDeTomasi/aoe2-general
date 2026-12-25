@@ -58,6 +58,10 @@ _POCKET_REACH = 7
 _TOWN_APART, _TOWN_REACH = 16, 60
 _TOWN_SERVES = 12  # Mines and trees this near a Town Center are its already.
 _TOWN_MINES, _TOWN_WOOD = 8, 9  # Tiles from its middle where they still count.
+# A view farther than this from the Town Center is at resources of its own: the rules count
+# from the Town Center and search only so far.
+_FAR_CAMP = 11
+_CAMP_SEARCH = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +139,8 @@ def site_of(
     blocked.update(local(c) for c in snapshot.water if near(c))
     blocked.update(base_plan.cells_of((0.0, 0.0), 4))
     return MapSite(
-        _GRID, (), (), enemy, others_blocked=frozenset(blocked), villagers=villagers,
+        _GRID, (), (), enemy, others_blocked=frozenset(blocked),
+        villagers=tuple((v[0] - x, v[1] - y) for v in villagers),
         standing=tuple(known), cells=resources,
     )
 
@@ -259,44 +264,120 @@ class Choice:
     source: str  # "queue": decided beforehand; "on_demand": decided now, from the map.
 
 
+def camp_spots(
+    snapshot: MapSnapshot,
+    building: str,
+    serves: frozenset[str],
+    near: Tile,
+    *,
+    standing: Sequence[tuple[str, int, Tile]] = (),
+    cells: Mapping[Cell, str] | None = None,
+    also: Callable[[Tile], bool] | None = None,
+) -> list[Tile]:
+    """Places for a camp at resources far from every Town Center, around `near`: touching
+    what it serves, where the most of it lies close."""
+    edge = FOOTPRINT_TILES.get(building, 3)
+    holds = _ground_test(snapshot, edge, standing, cells, also)
+    name_at = _resource_at(snapshot, cells)
+    ox, oy = round(near[0]), round(near[1])
+    found: list[tuple[float, Tile]] = []
+    for x, y in base_plan.middles(edge, _CAMP_SEARCH):
+        tile = (x + ox, y + oy)
+        if not holds(tile) or not any(
+            name_at(cell) in serves for cell in base_plan.cells_of(tile, edge + 2)
+        ):
+            continue
+        much = sum(name_at(cell) in serves for cell in base_plan.cells_of(tile, edge + 6))
+        found.append((math.dist(tile, near) - 0.5 * min(much, 16), tile))
+    return [tile for _score, tile in sorted(found)][: 4 * _ALTERNATES]
+
+
+def _resource_at(
+    snapshot: MapSnapshot, cells: Mapping[Cell, str] | None
+) -> Callable[[Cell], str | None]:
+    """What lies on a tile: as the view shows it, else as the map holds it."""
+    seen = cells or {}
+
+    def name(cell: Cell) -> str | None:
+        return seen.get(cell) or snapshot.resources.get(cell) or snapshot.far.get(cell)
+
+    return name
+
+
+def _ground_test(
+    snapshot: MapSnapshot,
+    edge: int,
+    standing: Sequence[tuple[str, int, Tile]],
+    cells: Mapping[Cell, str] | None,
+    also: Callable[[Tile], bool] | None,
+) -> Callable[[Tile], bool]:
+    """Whether nothing is where a building of `edge` tiles would stand. It asks only about
+    that ground, so a place decided beforehand is read in well under a millisecond."""
+    built = [(b.tile, b.edge) for b in snapshot.buildings]
+    built += [(tile, other) for _name, other, tile in standing]
+    name_at = _resource_at(snapshot, cells)
+
+    def holds(tile: Tile) -> bool:
+        x, y = tile
+        if any(max(abs(x - a), abs(y - b)) < (edge + other) / 2 for (a, b), other in built):
+            return False
+        if any(
+            name_at(cell) is not None or cell in snapshot.walls or cell in snapshot.clutter
+            or cell in snapshot.water
+            for cell in base_plan.cells_of(tile, edge)
+        ):
+            return False
+        return open_ground(snapshot, tile, edge) and (also is None or also(tile))
+
+    return holds
+
+
 def choose(
     snapshot: MapSnapshot,
     plan: Plan,
     building: str,
     *,
     around: Tile = (0.0, 0.0),
+    view: Tile | None = None,
     standing: Sequence[tuple[str, int, Tile]] = (),
     cells: Mapping[Cell, str] | None = None,
     serves: frozenset[str] = frozenset(),
     also: Callable[[Tile], bool] | None = None,
     enemy: Tile | None = None,
+    villagers: Sequence[Tile] = (),
 ) -> Choice:
     """The plan's places for `building` that still hold, else what the rules say of the map
-    as it is now. `standing` and `cells` are what the view shows just now."""
+    as it is now. `standing` and `cells` are what the view shows just now, `around` the Town
+    Center it is of, `view` its middle; all in the map's tiles."""
     edge = FOOTPRINT_TILES.get(building, 3)
-
-    def usable(tile: Tile) -> bool:
-        return open_ground(snapshot, tile, edge) and (also is None or also(tile))
-
-    if building == "town_center":
-        if queued := [t for t in plan.tiles_for(building) if usable(t)]:
-            return Choice(queued, "queue")
-        return Choice([t for t in town_center_spots(snapshot) if usable(t)], "on_demand")
-    site = site_of(snapshot, around=around, standing=standing, cells=cells, enemy=enemy)
-    wanted = {cell for cell, name in site.resource_tiles.items() if name in serves}
-    berries = {cell for cell, name in site.resource_tiles.items() if name == "berry_bush"}
+    free = _ground_test(snapshot, edge, standing, cells, also)
+    name_at = _resource_at(snapshot, cells)
 
     def holds(tile: Tile) -> bool:
-        local = (tile[0] - around[0], tile[1] - around[1])
-        if not (site.free(local, edge) and usable(tile)):
+        if not free(tile):
             return False
-        touched = set(base_plan.cells_of(local, edge + 2))
+        if not serves and building != "mill":
+            return True
+        touched = (name_at(cell) for cell in base_plan.cells_of(tile, edge + 2))
         if serves:  # A camp queued for another resource is not for this order.
-            return bool(wanted & touched)
-        return building != "mill" or not berries & touched
+            return any(name in serves for name in touched)
+        return "berry_bush" not in touched  # A mill among berries feeds no farms.
 
-    if queued := [t for t in plan.tiles_for(building) if holds(t)]:
+    queued = [t for t in plan.tiles_for(building) if holds(t)]
+    if queued:
         return Choice(queued, "queue")
+    if building == "town_center":
+        spots = [t for t in town_center_spots(snapshot) if also is None or also(t)]
+        return Choice(spots, "on_demand")
+    if serves and view is not None and math.dist(view, around) > _FAR_CAMP:
+        found = camp_spots(
+            snapshot, building, serves, view, standing=standing, cells=cells, also=also
+        )
+        return Choice(found, "on_demand")
+    site = site_of(
+        snapshot, around=around, standing=standing, cells=cells, enemy=enemy,
+        villagers=villagers,
+    )
     ranked = rank(snapshot, site, building, serves=serves, around=around, also=also)
     if not ranked and building not in ("farm", "lumber_camp", "mining_camp"):
         ranked = any_ground(snapshot, site, building, around=around, also=also)
@@ -473,6 +554,7 @@ def make_plan(
 
 
 __all__ = [
-    "SERVES", "Choice", "MapSite", "Plan", "Spot", "any_ground", "choose", "make_plan",
+    "SERVES", "Choice", "MapSite", "Plan", "Spot", "any_ground", "camp_spots", "choose",
+    "make_plan",
     "open_ground", "rank", "ring_gaps", "site_of", "town_center_spots", "traps",
 ]

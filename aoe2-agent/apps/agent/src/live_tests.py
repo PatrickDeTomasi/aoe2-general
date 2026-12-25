@@ -706,6 +706,7 @@ def _stats(events: Events) -> Result:
 
 
 _D = "2026-12-22"
+_M = "2026-12-25"  # The match's map and building planner.
 def _quick_home(events: Events) -> Result:
     if len(_of(events, "hands_at_home")) < 10:
         return None
@@ -717,6 +718,34 @@ def _quick_home(events: Events) -> Result:
 def _side(events: Events) -> Result:
     done = [bool(e["success"]) for e in _of(events, "side_order")]
     return None if len(done) < 10 else (sum(done) >= 0.8 * len(done), f"{sum(done)} of {len(done)}")
+
+
+def _from_the_planner(events: Events) -> Result:
+    planned = len(_of(events, "planned_placement"))
+    total = planned + len(_of(events, "unplanned_placement"))
+    if total < 10:
+        return None
+    return planned >= 0.9 * total, f"{planned} of {total} placements were the planner's"
+
+
+def _placements_stand(events: Events) -> Result:
+    total = len(_of(events, "planned_placement")) + len(_of(events, "unplanned_placement"))
+    if total < 10:
+        return None
+    lost = sum(
+        len(_of(events, name))
+        for name in ("build_placement_refused", "build_purchase_missing", "build_placement_abandoned")
+    )
+    return lost <= 0.15 * total, f"{lost} of {total} clicked placements came to nothing"
+
+
+def _planner_quick(events: Events) -> Result:
+    plans = [e["ms"] for e in _of(events, "planner_updated")]
+    reads = [e["ms"] for e in _of(events, "map_plan") if e["source"] == "queue"]
+    if len(plans) < 10 or len(reads) < 5:
+        return None
+    plan, read = statistics.median(plans), statistics.median(reads)
+    return plan <= 800 and read <= 40, f"a plan in {plan:.0f} ms, an order read it in {read:.0f} ms"
 
 
 TESTS: tuple[LiveTest, ...] = (
@@ -840,6 +869,13 @@ TESTS: tuple[LiveTest, ...] = (
     LiveTest("no-bare-sites", _D, "Every paid building is finished", "No foundation stands bare for a minute, also under the army window ('crew_sent')"),
     LiveTest("room-first", _D, "A full town gets its house first", "The town never stays at its population limit for a minute with wood in the bank"),
     LiveTest("dense-forest", _D, "Idle villagers find the forests on the minimap", "'crowd_places' shows wood in reach on a desert map"),
+    LiveTest("map-planned", _M, "Buildings go where the planner says", "Nine of ten placements are 'planned_placement'", _from_the_planner),
+    LiveTest("map-stands", _M, "The planner's places are accepted by the game", "Of clicked placements at most 15 % come to nothing", _placements_stand),
+    LiveTest("map-quick", _M, "Planning never holds up an order", "A plan takes under 0.8 s beside play; reading it under 40 ms", _planner_quick),
+    LiveTest("map-true", _M, "The map matches the game", "Open the Map window: buildings, farms, forests, gold and stone lie as on the screen, none twice, none gone"),
+    LiveTest("map-window", _M, "The Map window is harmless", "It opens and resizes without taking the focus, the army never clicks into it, and it steps aside for walls"),
+    LiveTest("map-next-tc", _M, "The next Town Center goes by mines and forest", "The view moves there ('view_to_planned_spot') and it stands by gold, stone or trees"),
+    LiveTest("map-walls", _M, "Plans keep off the walls", "No building is refused or squeezed against the ring, and palisades drawn show on the map"),
 )
 
 

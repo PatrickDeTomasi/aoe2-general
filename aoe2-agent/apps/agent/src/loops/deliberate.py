@@ -134,6 +134,8 @@ def _publish_status(ctx: LoopContext, frame: Perception, inbox: OrderInbox) -> N
         # When the goals above last took the player's orders into account.
         "orders_planned_at": inbox.planned_at,
         "recent_failures": list(ctx.ledger.recent_failures) if ctx.ledger is not None else [],
+        # The planner's map, for the army window to draw.
+        "map": ctx.ledger.keeper.compact() if ctx.ledger is not None else None,
     })
 
 

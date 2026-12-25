@@ -322,6 +322,11 @@ class MapKeeper:
         log.info("placement_refused", building=name, tile=list(tile))
         self._changed()
 
+    def unplaced(self, name: str, tile: Tile) -> None:
+        with self._lock:
+            self.map.unplace(name, tile)
+        self._changed()
+
     def gone(self, name: str) -> None:
         with self._lock:
             self.map.forget(name)

@@ -553,7 +553,9 @@ def _publish_spatial(ctx: LoopContext, tick: int, sighting: Sighting) -> None:
         for entity_id, (owner, confidence) in sighting.ownership.items()
     )
     set_detected_entities(frame.entities)
-    set_ground_frame(frame.screenshot)
+    set_ground_frame(frame.screenshot, frozenset(
+        entity_id for entity_id, (owner, _) in sighting.ownership.items() if owner.value == "enemy"
+    ))
     ctx.frames.put_spatial(replace(frame, alarm=alarm, world=world, ownership=ownership))
 
 
