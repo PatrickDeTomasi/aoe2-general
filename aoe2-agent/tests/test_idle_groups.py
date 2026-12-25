@@ -244,6 +244,20 @@ def test_cutters_hidden_by_a_jungle_are_boxed_around_the_camp(
     assert left < 960 - 150 and right > 960 + 150 and top < 540 - 150 and bottom > 540 + 150
 
 
+def test_a_farm_by_two_selected_hands_is_not_refused_at_the_last_click(
+    fake_pyautogui, monkeypatch  # noqa: F811
+):
+    """The panel names nobody for two, no villager was in view, and five farms were refused."""
+    game = _Game(fake_pyautogui, monkeypatch, view=[_box("home", "town_center", 960, 540)])
+    game.read()
+    ledger = ex.current_ledger()
+    ledger.idle_count, ledger.idle_present = 0, False
+    ledger.selected_unit, ledger.group_selected, ledger.farm_hands = None, False, 0
+    refused = ex.build_rejection(ex._FARM_KEY, "test")
+    ledger.farm_hands = 2
+    assert refused is not None and ex.build_rejection(ex._FARM_KEY, "test") is None
+
+
 def test_nothing_is_ordered_when_the_town_center_stays_selected(
     fake_pyautogui, monkeypatch  # noqa: F811
 ):

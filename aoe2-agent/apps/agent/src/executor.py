@@ -3076,7 +3076,9 @@ def _rejection_reason(building_key: str, menu: str) -> str | None:
             "away from its resource carries nothing; wait for the view to show one"
         )
     spec, state = BUILDINGS[(menu, building_key)], ledger_policy_state()
-    if current_ledger().selected_unit == "villager" or current_ledger().group_selected:
+    ledger = current_ledger()
+    several = ledger.farm_hands > 1 and ledger.selected_unit is None  # No name in the panel.
+    if ledger.selected_unit == "villager" or ledger.group_selected or several:
         # The builder is selected already. The remembered view of the Town Center shows no
         # villager, as they walk: with nobody idle each house was refused at the last click,
         # and the town stood at 20/20 for five minutes (25 December).
