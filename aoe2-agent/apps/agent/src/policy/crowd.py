@@ -34,7 +34,7 @@ _WALLS_FROM = 24
 # With 8 farming and 7 cutting wood the ring took four villagers and 179 wood at 14:53, and
 # the town stood still until the enemy was an age ahead (25 December).
 _FED_BEFORE_WALLS, _CUTTERS_BEFORE_WALLS = 12, 10
-_WALL_STONE, _WALL_WOOD = 150, 60
+WALL_STONE, _WALL_WOOD = 150, 60
 _TRAINING_MEANWHILE, _GROWS_UP_TO, _VILLAGER_FOOD = 2, 32, 50
 _PATCH_STONE = 0  # Palisades fill the gaps too.
 CrowdKind = Literal["gold", "wood"]
@@ -121,7 +121,7 @@ def walls_order(state: PolicyState) -> ActionCandidate | None:
         or state.villager_jobs.get("food", _FED_BEFORE_WALLS) < _FED_BEFORE_WALLS
         or state.villager_jobs.get("wood", _CUTTERS_BEFORE_WALLS) < _CUTTERS_BEFORE_WALLS
         or BUILD_WALLS in state.suppressed_actions
-        or state.uncommitted("stone") < (_WALL_STONE if first else _PATCH_STONE)
+        or state.uncommitted("stone") < (WALL_STONE if first else _PATCH_STONE)
         or state.uncommitted("wood") < _WALL_WOOD + replant_wood(state)
         or (first and _town_center_would_wait(state))
         or (first and state.age == "Feudal Age" and not _way_to_castle_paid(state))
@@ -150,6 +150,15 @@ def crowd_order(
         return None
     if (farms_wanted(state) or too_few_farmers(state)) and (farms := find_candidate(candidates, "build_farm")):
         return farms
+    # The herd was eaten as the mill at the berries stood, and all nine went to the wood:
+    # nobody ate for a game minute, and the Feudal Age came 2.5 minutes late (25 December).
+    if (
+        state.age == "Dark Age"
+        and state.berries_on_map
+        and "mill" in state.buildings_seen
+        and (berries := find_candidate(candidates, "assign_food"))
+    ):
+        return berries
     # The way to the lumber camp is known: the minimap showed no forest, and nine stood
     # idle for 40 s (23 December).
     if (

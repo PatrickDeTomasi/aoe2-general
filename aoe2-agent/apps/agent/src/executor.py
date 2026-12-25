@@ -7167,7 +7167,14 @@ async def _send_idle_group(
         operation = ledger.new_operation_id()
         if await opening_click(herd, f"Send {before} villagers to the herd ({intent})", order=True):
             moved = await _idle_fell(before, before)
-            return _settle_group(operation, action, moved, f"idle {before} -> {ledger.idle_count}")
+            detail = f"idle {before} -> {ledger.idle_count}"
+            if moved:
+                return _settle_group(operation, action, moved, detail)
+            # The herd is eaten. That says nothing against the next group order, which goes
+            # to the berries: they were held back for a minute with seven idle (25 December).
+            ledger.group_selected = False
+            ledger.record_outcome(ActionOutcome(operation, action, "failed", detail))
+            return ActionResult(False, detail)
     if target is None:
         # Food doesn't grow back: 12 of 17 such orders in one match found none again.
         gone = kind == "food" and ledger.current_age != "Dark Age"

@@ -413,7 +413,7 @@ def test_an_age_nearly_paid_comes_before_soldiers_even_late():
 
 
 def test_spare_food_makes_militia_while_wood_is_short():
-    poor = {**_FEUDAL, "clock": 20 * 60, "gold": 60, "wood": 10, "pending_villagers": 2, "pending_population": 2}
+    poor = {**_FEUDAL, "clock": 20 * 60, "gold": 60, "wood": 10, "stone": 0, "pending_villagers": 2, "pending_population": 2}
     assert _guard_step(**poor, food=300, population=30) == "train_militia"
     assert _guard_step(**poor, food=200, population=30) != "train_militia"
 
@@ -767,7 +767,7 @@ def test_a_camp_that_is_due_holds_nothing_back_once_its_wood_is_there():
 
     rich = _state(
         age="Feudal Age", villagers=40, population=40, population_cap=50, wood=500, food=1000,
-        gold=300, villager_jobs={"food": 16, "wood": 16}, used_up=frozenset({"lumber_camp"}),
+        gold=300, stone=0, villager_jobs={"food": 16, "wood": 16}, used_up=frozenset({"lumber_camp"}),
         buildings_seen=frozenset({"lumber_camp", "mill"}),
     )
     steps = _feudal_steps(rich, frozenset({"build_lumber_camp"}), late=True)
@@ -809,7 +809,7 @@ def test_with_food_in_the_bank_wood_goes_to_the_castle_buildings_not_to_farms():
         town = {
             "age": "Feudal Age", "villagers": 41, "population": 41, "population_cap": 55,
             "wood": 126, "food": 537, "gold": 400, "villager_jobs": {"food": 10, "wood": 21, "gold": 5},
-            "buildings_seen": frozenset({"lumber_camp", "mill"}),
+            "stone": 0, "buildings_seen": frozenset({"lumber_camp", "mill"}),
         }
         possible = frozenset({"build_farm", "build_barracks"})
         return _feudal_steps(_state(**{**town, **change}), possible, late=True)
@@ -953,3 +953,15 @@ def test_berries_count_once_the_map_has_them():
     assert not _berries(PolicyState(visible_classes=seen, home_food=seen, berries_on_map=False))
     assert _berries(PolicyState(berries_on_map=True))
     assert _berries(PolicyState(visible_classes=seen))  # Without a map the look has to do.
+
+
+def test_no_soldiers_eat_the_age_while_the_stone_for_the_ring_lies_ready(monkeypatch):
+    """Militia took 180 gold from 14:30 on, before the ring was even due (25 December)."""
+    monkeypatch.setenv("AOE2_WALLS", "on")
+    town = _state(
+        age="Feudal Age", villagers=27, population=31, population_cap=45, food=300, wood=60,
+        gold=90, stone=200, buildings_seen=frozenset({"barracks", "lumber_camp", "mill"}),
+        villager_jobs={"food": 12, "wood": 11, "gold": 3},
+    )
+    assert "train_militia" not in _feudal_steps(town, {}, late=True)
+    assert "train_militia" in _feudal_steps(replace(town, under_attack=True), {}, late=True)

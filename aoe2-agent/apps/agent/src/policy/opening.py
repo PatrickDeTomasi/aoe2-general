@@ -26,7 +26,7 @@ from .candidates import (
     too_few_farmers,
 )
 from .catalog import BY_ID, FEUDAL_BUILDINGS
-from .crowd import farms_deserted, idle_to, ring_wanted
+from .crowd import WALL_STONE, farms_deserted, idle_to, ring_wanted
 from .gather import gather_points_due
 
 if TYPE_CHECKING:
@@ -491,7 +491,10 @@ def _feudal_steps(
     # Behind closed walls the age comes first: 20 soldiers never held a raid of 40.
     # None are ordered here even under attack: five militia took 300 food and 70 gold for a
     # few archers at 17:00, and the age came later (match TT).
-    behind_walls = state.walls_drawn > 0 or not ring_wanted()
+    # The same while the ring's stone lies ready and only the age's buildings go first: militia
+    # took the gold for the age from 14:30 on (25 December).
+    ring_next = state.uncommitted("stone") >= WALL_STONE and not state.under_attack
+    behind_walls = state.walls_drawn > 0 or not ring_wanted() or ring_next
     saves_from = _CASTLE_SAVES_FROM if ring_wanted() else _CASTLE_SAVES_FROM_IN_THE_OPEN
     armed = paid or (late and not near and not behind_walls)
     near_enough = state.food >= _CASTLE_SAVES_WITH_FOOD or town >= _CASTLE_SAVES_ANYWAY_FROM

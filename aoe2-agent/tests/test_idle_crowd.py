@@ -58,6 +58,16 @@ def test_the_crowd_gets_work_under_attack_and_with_nothing_in_view():
     assert _order(age="Dark Age") == "send_crowd_wood"
 
 
+def test_the_first_crowd_goes_to_the_berries_by_the_mill():
+    town = {
+        "age": "Dark Age", "idle_count": 9, "villagers": 15, "food": 32, "wood": 170,
+        "population": 16, "population_cap": 20, "home_food": frozenset({"berry_bush"}),
+        "buildings_seen": frozenset({"lumber_camp", "mill"}), "spatial_valid": True,
+    }
+    assert _order(**town, berries_on_map=True) == "assign_food"
+    assert _order(**town, berries_on_map=False) != "assign_food"
+
+
 def test_no_crowd_no_order():
     assert _order(idle_count=7) is None
     assert _order(idle_present=False) is None
