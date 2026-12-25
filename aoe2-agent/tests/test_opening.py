@@ -289,7 +289,7 @@ _FEUDAL = {
     "building_counts": {"farm": 6}, "gold": 60,
     "villager_jobs": {"food": 13, "wood": 8, "gold": 3, "stone": 0},
     "pending_villagers": 1, "pending_population": 1,
-    "researched": frozenset({"horse_collar"}),
+    "researched": frozenset({"horse_collar", "double_bit_axe"}),
     "visible_classes": frozenset({"tree", "villager", "town_center"}),
 }
 
@@ -298,7 +298,7 @@ def test_the_feudal_age_grows_and_makes_ready_for_the_castle_age():
     two = {"research_purchases": frozenset({"double_bit_axe", "horse_collar"})}
     town = {**_FEUDAL, "population": 28, "building_counts": {"farm": 6, "lumber_camp": 1}}
     assert _step(**{**town, "pending_villagers": 0}, food=60, wood=0) == "queue_villager"
-    assert _guard_step(**{**town, "pending_villagers": 2}, food=150, wood=300) == "research_double_bit_axe"
+    assert _guard_step(**{**town, "pending_villagers": 2, "researched": frozenset()}, food=150, wood=300) == "research_double_bit_axe"
     assert _guard_step(**town, **two, food=0, wood=400) == "build_archery_range"
     no_barracks = {**town, "buildings_seen": _FEUDAL["buildings_seen"] - {"barracks"}}
     assert _guard_step(**no_barracks, **two, food=0, wood=400) == "build_barracks"
@@ -379,7 +379,7 @@ def test_the_castle_age_comes_before_soldiers():
         "pending_villagers": 2, "pending_population": 2,
     }
     assert not (_guard_step(**rich) or "").startswith("train_")
-    assert _guard_step(**rich, clock=20 * 60, stone=225, walls_drawn=1) == "research_double_bit_axe"
+    assert _guard_step(**{**rich, "researched": frozenset()}, clock=20 * 60, stone=225, walls_drawn=1) == "research_double_bit_axe"
     assert _guard_step(**rich, clock=20 * 60, stone=225) != "build_tower"  # The walls take it.
     assert _guard_step(**rich, clock=20 * 60, stone=0) == "build_archery_range"  # The raids are archers.
     assert not (_guard_step(**rich, under_attack=True) or "").startswith("train_")
@@ -965,3 +965,15 @@ def test_no_soldiers_eat_the_age_while_the_stone_for_the_ring_lies_ready(monkeyp
     )
     assert "train_militia" not in _feudal_steps(town, {}, late=True)
     assert "train_militia" in _feudal_steps(replace(town, under_attack=True), {}, late=True)
+
+
+def test_the_axe_comes_before_the_buildings_that_wait_for_wood():
+    """It waited from 13:00 to 19:58 with 600 food in the bank (25 December)."""
+    town = _state(
+        age="Feudal Age", villagers=28, population=31, population_cap=45, food=560, wood=60,
+        gold=90, stone=200, buildings_seen=frozenset({"barracks", "lumber_camp", "mill"}),
+        villager_jobs={"food": 12, "wood": 11, "gold": 3},
+    )
+    axe = "research_double_bit_axe"
+    assert _feudal_steps(town, {axe})[1] == axe
+    assert axe not in _feudal_steps(replace(town, villager_jobs={"food": 20, "wood": 4}), {axe})[:2]

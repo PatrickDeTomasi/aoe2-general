@@ -700,11 +700,22 @@ def _feudal_steps(
         # 28:00, after every farm had worn out once (25 December).
         steps = [s for s in steps if s != "research_horse_collar"]
         steps.insert(steps.index("build_house"), "research_horse_collar")
+    if (
+        "research_double_bit_axe" in possible
+        and not state.under_attack
+        and state.villager_jobs.get("wood", 0) >= _CUTTERS_FOR_THE_AXE
+    ):
+        # Ten cutters bring its 50 wood back in under two game minutes. The rules that save
+        # wood held it back from 13:00 to 19:58, with 470 to 670 food in the bank and every
+        # building waiting for wood (25 December).
+        steps = [s for s in steps if s != "research_double_bit_axe"]
+        steps.insert(steps.index("advance_to_castle") + 1, "research_double_bit_axe")
     if range_first or archers_first:  # Archers eat nothing: the farms wait this once, also with little food.
         return steps
     return [*_against_hunger(state, lacking), *steps]
 
 
+_CUTTERS_FOR_THE_AXE = 6
 # Below this much food the wood in the bank buys nothing but farms.
 _HUNGRY_FEUDAL = 120
 _HUNGRY_LACKS = 2
