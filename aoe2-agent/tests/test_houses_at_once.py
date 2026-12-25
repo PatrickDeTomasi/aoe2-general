@@ -35,6 +35,8 @@ def _state(**change):
         ({"population": 195, "population_cap": 195}, 1),
         # The first houses: one Town Center needs no more, and wood is short.
         ({"population": 4, "population_cap": 5, "wood": 200, "buildings_seen": frozenset()}, 1),
+        ({"age": "Dark Age", "population": 11, "population_cap": 15, "wood": 400,
+          "buildings_seen": frozenset()}, 1),
     ],
 )
 def test_as_many_as_a_minute_of_training_needs(change, houses):

@@ -46,6 +46,8 @@ _HOUSES_PLANNED = 6
 _ALTERNATES = 8
 _CAMP_NEAR = 4  # A camp within so many tiles of a resource serves it.
 _BERRIES_NEAR = 14
+# How far a Town Center lights the ground up from the start, surely.
+_TOWN_SIGHT = 6.0
 # The rest of the base, in the order it is mostly built.
 _ONCE = (
     "barracks", "blacksmith", "market", "archery_range", "stable", "monastery", "university",
@@ -149,7 +151,15 @@ def _explored(snapshot: MapSnapshot, tile: Tile, edge: int) -> bool:
     if not snapshot.explored:
         return True
     cells = base_plan.cells_of(tile, edge)
-    return 2 * sum(cell in snapshot.explored for cell in cells) >= len(cells)
+    seen = sum(cell in snapshot.explored for cell in cells)
+    if any(
+        b.name == "town_center" and math.dist(b.tile, tile) <= _TOWN_SIGHT
+        for b in snapshot.buildings
+    ):
+        return 2 * seen >= len(cells)  # Never black, though a panel may have hidden some.
+    # The whole of it: over the black edge the game's preview can't be seen, and the first
+    # house came 11 s late (25 December).
+    return seen == len(cells)
 
 
 def open_ground(snapshot: MapSnapshot, tile: Tile, edge: int) -> bool:
@@ -379,7 +389,7 @@ def choose(
         villagers=villagers,
     )
     ranked = rank(snapshot, site, building, serves=serves, around=around, also=also)
-    if not ranked and building not in ("farm", "lumber_camp", "mining_camp"):
+    if not ranked and not serves and building != "farm" and not building.endswith("_camp"):
         ranked = any_ground(snapshot, site, building, around=around, also=also)
     return Choice([(x + around[0], y + around[1]) for x, y in ranked], "on_demand")
 

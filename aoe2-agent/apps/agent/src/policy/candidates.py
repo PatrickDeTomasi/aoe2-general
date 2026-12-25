@@ -90,6 +90,9 @@ def _house_headroom(cap: int) -> int:
 _GROWTH_PER_BUILDING = 2.4
 _HOUSE_ROOM = 5
 _HOUSES_AT_ONCE = 4
+# One Town Center fills a house in two minutes: with fewer people the wood is for the mill
+# and the camp. Four houses stood for 11 people at 4:19 (25 December).
+_SMALL_TOWN = 15
 # Wood that more than one house at once must leave for other work.
 _WOOD_BESIDE_HOUSES = 100
 _TRAINING_BUILDINGS = ("barracks", "archery_range", "stable", "siege_workshop", "castle")
@@ -101,6 +104,8 @@ def houses_at_once(state: PolicyState) -> int:
     In the match of 14:32 the town stood at its population cap in a quarter of the
     readings, with over 10,000 wood: each house was one order.
     """
+    if state.population < _SMALL_TOWN:
+        return 1
     training = town_centers(state) + sum(
         state.building_counts.get(name, 1)
         for name in _TRAINING_BUILDINGS

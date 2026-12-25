@@ -139,9 +139,32 @@ def _clean_readings(ocr: dict[str, object]) -> ResourceReadings:
     }
     if ocr.get("age"):
         readings["age"] = ocr["age"]
+    _mend_population(readings)
     _discard_contradictory_workforce(readings)
     # Per-key value types are enforced where read_resource_bar builds them.
     return cast("ResourceReadings", readings)
+
+
+# The population limit last read whole; every house and Town Center adds five.
+_CAP_STEP = 5
+_last_cap = [""]
+
+
+def _mend_population(readings: dict[str, object]) -> None:
+    """Give a population limit that lost its last digit that digit back, or drop the reading.
+
+    8/15 read as 8/1 for half a minute: a full town, so two houses too many were built
+    with the wood for the mill and the camp (25 December)."""
+    population = readings.get("population")
+    if not isinstance(population, str):
+        return
+    current, _slash, cap = population.partition("/")
+    if cap.isdigit() and int(cap) and int(cap) % _CAP_STEP == 0:
+        _last_cap[0] = cap
+    elif cap and _last_cap[0].startswith(cap):
+        readings["population"] = f"{current}/{_last_cap[0]}"
+    else:
+        readings.pop("population")
 
 
 def _discard_contradictory_workforce(readings: dict[str, object]) -> None:

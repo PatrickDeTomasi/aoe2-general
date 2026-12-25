@@ -240,6 +240,29 @@ def test_a_placement_the_game_refused_marks_the_map():
     assert ("house", tile) not in {(b.name, b.tile) for b in keeper.snapshot.buildings}
 
 
+@pytest.mark.usefixtures("fake_pyautogui")
+def test_the_view_moves_to_berries_out_of_sight_before_a_mill_is_placed(monkeypatch):
+    _see_home()
+    keeper = ex.current_ledger().keeper
+    # Far below the view: the mill once went up for farms instead, across the town.
+    keeper.map.far = dict.fromkeys(((i, j) for i in range(11, 14) for j in (11, 12)), "berry_bush")
+    keeper.map.explored.update(_EXPLORED)
+    keeper._publish(1.0)
+    keeper.replan()
+    moved = []
+
+    async def bring(point, _capture):
+        moved.append(point)
+        return False
+
+    monkeypatch.setattr(ex, "_bring_to_centre", bring)
+    monkeypatch.setattr(ex, "_preview_capture_fn", object())
+    mill = next(spec for spec in ex.BUILDINGS.values() if spec.subject == "mill")
+    assert not ex._planned_spots(ex.ECON_MENU, mill.key)
+    asyncio.run(ex._bring_planned_spot(ex.ECON_MENU, mill.key))
+    assert moved
+
+
 def test_orders_keep_off_the_map_window_too(monkeypatch):
     monkeypatch.setattr("gameplay_agent.window.get_game_window_rect", lambda: None)
     try:

@@ -231,3 +231,18 @@ def test_a_failed_run_is_retried_before_the_period(
 
 def test_the_system_prompt_states_the_catalogs_numbers(provider: StrategistProvider) -> None:
     assert "A castle costs 650 stone." in provider.get_system_prompt()
+
+
+@pytest.mark.parametrize(
+    ("readings", "last"),
+    [
+        (["6/15", "7/1"], "7/15"),  # The limit lost its last digit.
+        (["6/15", "7/2"], None),  # Not the limit there was: unknown, never a full town.
+        (["6/15", "8/20"], "8/20"),
+    ],
+)
+def test_a_population_limit_that_lost_a_digit_is_mended(readings, last, monkeypatch) -> None:
+    monkeypatch.setattr(strat_mod, "_last_cap", [""])
+    for reading in readings:
+        got = strat_mod._clean_readings({"population": reading})
+    assert got.get("population") == last

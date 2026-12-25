@@ -316,6 +316,8 @@ class Window:
             seen = left <= kept["x"] <= left + wide - 200 and top <= kept["y"] <= top + high - 200
             if seen and not over_the_base(kept["x"], kept["y"], size, screen):
                 x, y = kept["x"], kept["y"]
+            if kept.get("map"):
+                self.map.toggle()  # It was open last time.
         self.root.geometry(f"+{x}+{y}")
 
     def _float(self) -> None:
@@ -549,7 +551,7 @@ class Window:
         self.running = False
         with contextlib.suppress(OSError):
             x, y = self.aside or (self.root.winfo_x(), self.root.winfo_y())
-            PLACE.write_text(json.dumps({"x": x, "y": y}))
+            PLACE.write_text(json.dumps({"x": x, "y": y, "map": self.map.shown}))
         self.army.let_go()  # Before anything else.
         self.map.close()
         self.voice.close()

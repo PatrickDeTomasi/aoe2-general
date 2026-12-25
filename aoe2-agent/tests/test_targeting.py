@@ -115,3 +115,10 @@ def test_berries_beside_their_mill_are_still_food() -> None:
     bush = _thing("bush", "berry_bush", (1152, 43, 1218, 98))
     found = gather_target([mill, bush], "food", (960, 540), hud_layout_for(1920, 1080))
     assert found is not None and found.entity_id == "bush"
+
+
+@pytest.mark.parametrize("name", ["buffalo", "goat"])
+def test_a_faint_herd_animal_of_another_land_is_food_like_sheep(name: str) -> None:
+    animal = _thing("a", name, (1000, 700, 1060, 740), 0.35)
+    found = gather_target([animal], "food", (900, 700), _LAYOUT)
+    assert found is not None and found.entity_id == "a"

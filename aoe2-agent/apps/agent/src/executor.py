@@ -3147,6 +3147,9 @@ def _fresh_spatial_cache(*, static_target: bool = False) -> bool:
 # refused at the 1 s limit, though the view had been taken after the villager
 # was selected and the sheep hadn't moved.
 _STILL_ANIMALS = frozenset({"sheep", "goose", "goat", "cow", "buffalo"})
+# As the selection panel names them: three water buffaloes beside the Town Center were
+# "no sheep", and stayed where they stood (25 December).
+_HERD_IN_PANEL = _STILL_ANIMALS | {"water_buffalo", "turkey", "llama", "pig", "zebu"}
 _MOVING_TARGETS = MOBILE_CLASSES - _STILL_ANIMALS
 
 
@@ -4431,7 +4434,12 @@ def _planned_spots(menu: str, building_key: str) -> list[tuple[int, int]]:
     serves = _serves(menu, building_key)
     found = _spots_from_the_map(name, serves)
     if found is not None:
-        if not found and serves and building_key in _ANCHOR_OPTIONAL_KEYS:
+        if (
+            not found
+            and serves
+            and building_key in _ANCHOR_OPTIONAL_KEYS
+            and not _place_beyond_view(name, serves)
+        ):
             found = _spots_from_the_map(name, frozenset()) or []  # No berries: for farms.
         return found
     return _spots_in_view(name, serves, building_key in _ANCHOR_OPTIONAL_KEYS)
@@ -4587,6 +4595,13 @@ def _choice(
         view=middle, standing=view.placed, cells=view.resource_tiles, serves=serves,
         also=also, enemy=_enemy_direction(), villagers=view.villagers,
     )
+
+
+def _place_beyond_view(name: str, serves: frozenset[str]) -> bool:
+    """Whether the map has a place at the resource that this view doesn't show: the view
+    then goes there. The first mill went up for farms, across the town from the berries."""
+    fix = _map_fix()
+    return fix is not None and bool(_choice(name, fix.grid, serves, None).tiles)
 
 
 def _spots_from_the_map(name: str, serves: frozenset[str]) -> list[tuple[int, int]] | None:
@@ -8189,7 +8204,7 @@ async def _animal_selected() -> bool:
             await _settle(_PANEL_SECOND_LOOK_SECONDS)
         if await _selection_refresh() and ledger.selected_unit is not None:
             break
-    return ledger.selected_unit in _STILL_ANIMALS
+    return ledger.selected_unit in _HERD_IN_PANEL
 
 
 # How long to leave the far sheep alone after a trip.
