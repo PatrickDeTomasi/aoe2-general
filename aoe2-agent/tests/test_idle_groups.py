@@ -220,6 +220,30 @@ def test_the_herd_at_the_town_center_is_found_though_the_detector_misses_it(
     assert herd.herd_spot(ex._now() + 60) is None  # Eaten by then.
 
 
+def test_cutters_hidden_by_a_jungle_are_boxed_around_the_camp(
+    fake_pyautogui, monkeypatch  # noqa: F811
+):
+    """Nobody was seen nine times with ten at work, and each farm cost 7 to 14 seconds."""
+    game = _Game(fake_pyautogui, monkeypatch, view=[_box("camp", "lumber_camp", 960, 540)])
+    drags = []
+
+    async def drag(start, end):
+        drags.append((start, end))
+
+    async def trim(most):
+        return most
+
+    monkeypatch.setattr(ex, "_drag_mouse", drag)
+    monkeypatch.setattr(ex, "_trim_selection", trim)
+    ex.current_ledger().worker_counts = {"wood": 10}
+    game.wood = 130  # Two farms.
+    _run(game.look())
+    ex.current_ledger().worker_counts = {"wood": 10}
+    assert _run(ex._hands_from_the_wood("test")) == 2
+    ((left, top), (right, bottom)), = drags
+    assert left < 960 - 150 and right > 960 + 150 and top < 540 - 150 and bottom > 540 + 150
+
+
 def test_nothing_is_ordered_when_the_town_center_stays_selected(
     fake_pyautogui, monkeypatch  # noqa: F811
 ):

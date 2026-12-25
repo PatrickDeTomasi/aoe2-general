@@ -5400,11 +5400,19 @@ async def _hands_from_the_wood(intent: str) -> int:
         {"key": camp.goto_key, "modifiers": list(camp.goto_modifiers), "rescan": True},
         f"Show the lumber camp ({intent})",
     )
-    spots = _seen_working("wood") if shown.success else []
-    if not spots:
-        log.info("no_hands_seen", wanted=wanted)
+    if not shown.success:
         return 0
-    hands = min(await _box_builders(spots, "wood", wanted, for_walls=False), wanted)
+    spots = _seen_working("wood")
+    # A jungle hides its cutters: with ten at work none was seen nine times, and the search
+    # for one took 7 to 14 s a farm (25 December). They are boxed around the camp unseen.
+    blind = not spots
+    if blind:
+        width, height = _window_size()
+        spots = [(width / 2, height / 2)]
+        log.info("no_hands_seen", wanted=wanted)
+    hands = min(
+        await _box_builders(spots, "wood", wanted, for_walls=False, widen=blind), wanted
+    )
     if hands < 1:
         return 0
     kept = await _handle_press(
@@ -7391,6 +7399,7 @@ async def _box_builders(
     count: int | None = None,
     *,
     for_walls: bool = True,
+    widen: bool = False,
 ) -> int:
     count = count or _WALL_BUILDERS
     people = [e.center for e in snapshot_entities(_detected_entities) if e.class_name == "villager"]
@@ -7412,7 +7421,7 @@ async def _box_builders(
     left, top, right, bottom = around.x0, around.y0, around.x1, around.y1
     cutters = current_ledger().worker_counts.get("wood")
     counted = _preview_capture_fn is not None  # Then who is too many leaves again.
-    if len(group) < count and kind == "wood" and (
+    if (len(group) < count or widen) and kind == "wood" and (
         counted or cutters is None or cutters >= 2 * count
     ):
         # With fewer cutters the wider box took all ten, and wood ran out (match YY).

@@ -40,6 +40,9 @@ def has_berries(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool
 # the box, and at most 0.3% of any other tree as dark; palms have it too, but are light.
 _LEAST_FRUIT, _LEAST_FRUIT_SHARE = 30, 0.01
 _LEAST_DARK_LEAVES = 0.1
+# They stand on sand: 16 to 61% of the picture around them, and under 8% in a jungle, whose
+# palms passed for fruit. The first mill was built at a wood so (25 December).
+_LEAST_DESERT = 0.12
 
 
 def has_fruit(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool:
@@ -52,6 +55,12 @@ def has_fruit(rgb: np.ndarray, box: tuple[float, float, float, float]) -> bool:
     leaves = (hue >= 25) & (hue <= 60) & (value < 75)
     yellow = ((hue >= 22) & (hue <= 30) & (saturation > 165) & (value > 110)).astype(np.uint8)
     if float(leaves.mean()) < _LEAST_DARK_LEAVES or float(yellow.mean()) < _LEAST_FRUIT_SHARE:
+        return False
+    side = (y2 - y1) // 4
+    around = rgb[max(y1 - side, 0) : y2 + side, max(x1 - side, 0) : x2 + side]
+    hue, saturation, value = cv2.split(cv2.cvtColor(np.ascontiguousarray(around), cv2.COLOR_RGB2HSV))
+    sand = (hue >= 8) & (hue <= 21) & (value > 70) & (saturation > 80)
+    if float(sand.mean()) < _LEAST_DESERT:
         return False
     return cv2.connectedComponents(yellow)[0] - 1 >= _LEAST_FRUIT
 

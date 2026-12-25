@@ -28,11 +28,15 @@ def test_a_goat_wears_only_a_collar(blue_rows, body, goat):
 def test_dark_trees_full_of_yellow_fruit_are_food(leaves, fruits, bush):
     from detection.inference.berries import has_fruit
 
-    rgb = np.full((180, 190, 3), leaves, dtype=np.uint8)
+    trees = np.full((180, 190, 3), leaves, dtype=np.uint8)
     for i in range(fruits):
         y, x = 8 + 16 * (i // 11), 8 + 16 * (i % 11)
-        rgb[y : y + 3, x : x + 3] = (210, 180, 30)
-    assert has_fruit(rgb, (0, 0, 190, 180)) is bush
+        trees[y : y + 3, x : x + 3] = (210, 180, 30)
+    ground = np.full((270, 280, 3), (190, 130, 75), dtype=np.uint8)  # Sand.
+    ground[45:225, 45:235] = trees
+    assert has_fruit(ground, (45, 45, 235, 225)) is bush
+    ground[ground[..., 0] == 190] = (70, 110, 30)
+    assert not has_fruit(ground, (45, 45, 235, 225))  # The palms of a jungle in the grass.
 
 
 def test_light_leaves_on_sand_are_palms():
