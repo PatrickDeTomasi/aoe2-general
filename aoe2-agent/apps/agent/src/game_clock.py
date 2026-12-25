@@ -46,6 +46,7 @@ class GameClock:
 _lock = threading.Lock()
 _speed: float | None = None
 _seconds: int | None = None
+_seconds_at = 0.0  # Monotonic time of the last reading.
 _looked_at = -1e9
 
 
@@ -122,7 +123,8 @@ def _note(rgb: NDArray[np.uint8], width: int, height: int) -> None:
 
 def note(clock: GameClock) -> None:
     """Keep a reading: the speed paces waits, the time says how far the match is."""
-    global _speed, _seconds
+    global _speed, _seconds, _seconds_at
+    _seconds_at = time.monotonic()
     if clock.speed is not None:
         _speed = clock.speed
     _seconds = clock.seconds
@@ -134,10 +136,18 @@ def last_seconds() -> int | None:
     return _seconds
 
 
+def seconds_now() -> float | None:
+    """The match's time by the last reading and what has passed since; None before one.
+    A pause since then is counted too."""
+    if _seconds is None:
+        return None
+    return _seconds + (time.monotonic() - _seconds_at) * (_speed or NORMAL_SPEED)
+
+
 def forget() -> None:
     """Start over, as for a new game."""
     global _speed, _looked_at, _seconds
     _speed, _looked_at, _seconds = None, -1e9, None
 
 
-__all__ = ["GameClock", "forget", "last_seconds", "look", "note", "paced", "parse", "read", "real_seconds", "speed"]
+__all__ = ["GameClock", "forget", "last_seconds", "look", "note", "paced", "parse", "read", "real_seconds", "seconds_now", "speed"]
