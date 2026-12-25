@@ -314,6 +314,12 @@ def _resource_at(
     return name
 
 
+def trees_near(snapshot: MapSnapshot, tile: Tile, cells: Mapping[Cell, str] | None = None) -> int:
+    """How many tiles of trees a lumber camp at `tile` would have close by."""
+    name_at = _resource_at(snapshot, cells)
+    return sum(name_at(cell) == "tree" for cell in base_plan.cells_of(tile, 8))
+
+
 def _ground_test(
     snapshot: MapSnapshot,
     edge: int,
@@ -567,4 +573,5 @@ __all__ = [
     "SERVES", "Choice", "MapSite", "Plan", "Spot", "any_ground", "camp_spots", "choose",
     "make_plan",
     "open_ground", "rank", "ring_gaps", "site_of", "town_center_spots", "traps",
+    "trees_near",
 ]

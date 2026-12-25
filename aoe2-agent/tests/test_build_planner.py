@@ -241,6 +241,46 @@ def test_a_placement_the_game_refused_marks_the_map():
 
 
 @pytest.mark.usefixtures("fake_pyautogui")
+def test_the_first_lumber_camp_goes_to_a_forest_and_never_to_a_single_tree():
+    _see_home()
+    keeper = ex.current_ledger().keeper
+    ex.observe_age("Dark Age")
+    ex.current_ledger().population = (8, 15)
+    keeper.map.explored.update(_EXPLORED)
+    trees = frozenset({"tree"})
+
+    def tiles(cells):
+        keeper.map.far = dict.fromkeys(cells, "tree")
+        keeper._publish(1.0)
+        keeper.replan()
+        return ex._choice("lumber_camp", ex._map_fix().grid, trees, None).tiles
+
+    lone, forest = [(7, 3)], [(i, j) for i in range(-6, -2) for j in range(-14, -11)]
+    assert not tiles(lone)  # The scout has yet to find the forest.
+    found = tiles([*lone, *forest])
+    assert found and all(tile[1] < -5 for tile in found)
+    ex.current_ledger().population = (20, 25)
+    assert tiles(lone)  # There is nothing better.
+
+
+@pytest.mark.usefixtures("fake_pyautogui")
+def test_food_the_detector_misses_is_taken_from_the_map():
+    _see_home()
+    keeper = ex.current_ledger().keeper
+    keeper.map.explored.update(_EXPLORED)
+    berries = {(i, j): "berry_bush" for i in range(5, 7) for j in (3, 4)}
+    known = _snapshot(resources=berries)
+    keeper.snapshot = known
+    middle = tuple(side / 2 for side in ex._window_size())
+    assert asyncio.run(ex._gather_target_in_reach("food", middle)) is None  # No mill there.
+    keeper.snapshot = _snapshot(resources=berries, buildings=[("mill", (4.0, 6.0))])
+    target = asyncio.run(ex._gather_target_in_reach("food", middle))
+    assert target is not None and target.class_name == "berry_bush"
+    x, y = ex._map_fix().grid.tile(target.point)
+    assert (math.floor(x), math.floor(y)) in berries
+
+
+@pytest.mark.usefixtures("fake_pyautogui")
 def test_the_view_moves_to_berries_out_of_sight_before_a_mill_is_placed(monkeypatch):
     _see_home()
     keeper = ex.current_ledger().keeper

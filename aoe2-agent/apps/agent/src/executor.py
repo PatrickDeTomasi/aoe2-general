@@ -4578,6 +4578,10 @@ def _view_on_map(grid: base_plan.Grid) -> base_plan.Site:
     return base_plan.Site(grid, buildings, resources, villagers=villagers)
 
 
+# Tiles of trees beside a lumber camp that are worth it; the detector finds one in three.
+_LEAST_FOREST = 6
+
+
 def _choice(
     name: str,
     grid: base_plan.Grid,
@@ -4591,12 +4595,27 @@ def _choice(
     middle = grid.tile((width / 2, height / 2))
     towns = [b.tile for b in snapshot.buildings if b.name == "town_center" and not b.enemy]
     view = _view_on_map(grid)
-    return build_planner.choose(
-        snapshot, keeper.plan, name,
-        around=min(towns, key=lambda tile: math.dist(tile, middle), default=(0.0, 0.0)),
-        view=middle, standing=view.placed, cells=view.resource_tiles, serves=serves,
-        also=also, enemy=_enemy_direction(), villagers=view.villagers,
-    )
+
+    def chosen(fits: Callable[[base_plan.Tile], bool] | None) -> build_planner.Choice:
+        return build_planner.choose(
+            snapshot, keeper.plan, name,
+            around=min(towns, key=lambda tile: math.dist(tile, middle), default=(0.0, 0.0)),
+            view=middle, standing=view.placed, cells=view.resource_tiles, serves=serves,
+            also=fits, enemy=_enemy_direction(), villagers=view.villagers,
+        )
+
+    if name != "lumber_camp":
+        return chosen(also)
+
+    def at_forest(tile: base_plan.Tile) -> bool:
+        return build_planner.trees_near(snapshot, tile, view.resource_tiles) >= _LEAST_FOREST
+
+    choice = chosen(lambda tile: at_forest(tile) and (also is None or also(tile)))
+    # The forest lies out of this view, or the scout has yet to find it: a camp at the one
+    # tree beside the Town Center was of no use a minute later (25 December).
+    if choice.tiles or _young_town() or (also is not None and chosen(at_forest).tiles):
+        return choice
+    return chosen(also)
 
 
 # With fewer people a mill is for the berries, wherever they are.
@@ -6565,7 +6584,8 @@ async def _handle_reassign(action_dict: dict[str, object], intent: str) -> Actio
         return ActionResult(False, "no fresh view to find a worker in")
     width, height = _window_size()
     middle = (width / 2, height / 2)
-    if gather_target(_detected_entities, kind, middle, _layout().without_overlays()) is None:
+    seen = gather_target(_detected_entities, kind, middle, _layout().without_overlays())
+    if seen is None and not _map_points(kind):
         # Seen before the worker is taken from its work, not after.
         _rest_reassigning(kind, "nothing to gather in view")
         return ActionResult(False, f"no {kind} target with verified bounds in view")
@@ -6700,12 +6720,89 @@ async def _gather_target_in_reach(
     if target := gather_target(_detected_entities, kind, origin, layout):
         return target
     hidden = gather_target(_detected_entities, kind, origin, layout.without_overlays())
-    if hidden is None or _preview_capture_fn is None:
+    if hidden is None:
+        return await _target_from_map(kind, origin)
+    if _preview_capture_fn is None:
         return None
     width, height = _window_size()
     if not await _bring_to_centre(hidden.point, _preview_capture_fn):
         return None
     return gather_target(_detected_entities, kind, (width / 2, height / 2), _layout())
+
+
+# Which resource the map stands in for the detector with, and what has to stand by it.
+_KNOWN_ON_MAP: Mapping[str, tuple[str, frozenset[str]]] = MappingProxyType(
+    {
+        "food": ("berry_bush", frozenset({"mill"})),
+        "wood": ("tree", frozenset({"lumber_camp"})),
+        "gold": ("gold_mine", frozenset({"mining_camp"})),
+        "stone": ("stone_mine", frozenset({"mining_camp"})),
+    }
+)
+_SERVED_WITHIN = 6.0  # Tiles from the camp.
+
+
+def _map_points(kind: ResourceKind) -> list[tuple[int, int]]:
+    """Where the resource by a camp of ours lies, as points of this view, in it or not."""
+    keeper = current_ledger().keeper
+    if (fix := _map_fix()) is None:
+        return []
+    resource, camps = _KNOWN_ON_MAP[kind]
+    stand = [b.tile for b in keeper.snapshot.buildings if b.name in camps and not b.enemy]
+    middles = (
+        (cell[0] + 0.5, cell[1] + 0.5)
+        for cell, name in keeper.snapshot.resources.items() if name == resource
+    )
+    return [
+        fix.grid.point(tile) for tile in middles
+        if any(math.dist(tile, camp) <= _SERVED_WITHIN for camp in stand)
+    ]
+
+
+def _show_map_targets(kind: ResourceKind) -> None:
+    """Put what the map knows of a resource into this view, where the detector missed it."""
+    global _detected_entities
+    fix = _map_fix()
+    like = next((e for e in _detected_entities if e.get("class") == "town_center"), None) or next(
+        iter(_detected_entities), None
+    )
+    if fix is None or like is None:
+        return
+    resource, half = _KNOWN_ON_MAP[kind][0], fix.grid.tile_width / 4
+    _detected_entities = [
+        *_detected_entities,
+        *(
+            {
+                **like, "id": f"map_{resource}_{x}_{y}", "class": resource,
+                "raw_class_name": resource, "class_agreement": None, "center": (x, y),
+                "confidence": 0.9, "bbox": [x - half, y - half, x + half, y + half],
+            }
+            for x, y in _map_points(kind) if _layout().on_map((x, y))
+        ),
+    ]
+
+
+async def _target_from_map(
+    kind: ResourceKind, origin: tuple[float, float]
+) -> ClickTarget | None:
+    """The nearest of what the match's map has by our camps, with the view moved there if it
+    lies outside. Seven villagers stood idle a step from the mill at the berries, which lay
+    under the game's hint text (25 December)."""
+    points = _map_points(kind)
+    if not points:
+        return None
+    point = min(points, key=lambda spot: math.dist(spot, origin))
+    if not _layout().on_map(point):
+        if _preview_capture_fn is None or not await _bring_to_centre(point, _preview_capture_fn):
+            return None
+        width, height = _window_size()
+        origin = (width / 2, height / 2)
+        if target := gather_target(_detected_entities, kind, origin, _layout()):
+            return target
+    _show_map_targets(kind)
+    target = gather_target(_detected_entities, kind, origin, _layout())
+    log.info("target_from_map", kind=kind, known=len(points), found=target is not None)
+    return target
 
 
 async def _bring_to_centre(point: tuple[int, int], capture: PreviewCapture) -> bool:
@@ -6957,6 +7054,7 @@ async def _send_idle_group(
             break
     if target is None and kind == "food" and (herd := _herd_point()) is not None:
         log.info("food_from_memory", x=herd[0], y=herd[1])
+        ledger.home_food.herd = ()  # Once: it may be eaten by now.
         operation = ledger.new_operation_id()
         if await opening_click(herd, f"Send {before} villagers to the herd ({intent})", order=True):
             moved = await _idle_fell(before, before)
