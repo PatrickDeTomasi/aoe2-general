@@ -6590,6 +6590,9 @@ async def _handle_reassign(action_dict: dict[str, object], intent: str) -> Actio
         return ActionResult(False, "the last gathering order is not settled yet")
     if ledger.worker_counts.get(origin, 0) < 1:
         return ActionResult(False, f"no {origin} worker to move against observed state")
+    count = action_dict.get("count")
+    if isinstance(count, int) and _camp_view(origin) and _camp_view(kind):
+        return await _move_crew(origin, kind, min(count, ledger.worker_counts[origin]), intent)
     if not await _spatial_refresh():
         return ActionResult(False, "no fresh view to find a worker in")
     width, height = _window_size()
@@ -6612,6 +6615,57 @@ async def _handle_reassign(action_dict: dict[str, object], intent: str) -> Actio
     if target is None:
         return ActionResult(False, f"no {kind} target with verified bounds in view")
     return await _order_to_gather(target, kind, origin, intent)
+
+
+async def _move_crew(
+    origin: ResourceKind, kind: ResourceKind, count: int, intent: str
+) -> ActionResult:
+    """Box `count` workers at the camp of `origin` and send them to work at that of `kind`.
+
+    One by one each move took 2 to 5 s, and none of eight miners in a crowd could be clicked.
+    """
+    ledger = current_ledger()
+
+    async def show(view: ActionSpec) -> bool:
+        shown = await _handle_press(
+            {"key": view.goto_key, "modifiers": list(view.goto_modifiers), "rescan": True},
+            f"Show the {next(iter(view.requires))} ({intent})",
+        )
+        return shown.success
+
+    def failed(reason: str) -> ActionResult:
+        ledger.group_selected = False
+        _rest_reassigning(kind, reason)
+        return ActionResult(False, reason)
+
+    left, reached = _camp_view(origin), _camp_view(kind)
+    if left is None or reached is None or not await show(left):
+        return failed(f"no view of the {origin} camp")
+    width, height = _window_size()
+    spots = _seen_working(origin)
+    boxed = await _box_builders(
+        spots or [(width / 2, height / 2)], origin, count, for_walls=False, widen=not spots
+    )
+    if boxed < 1:
+        return failed(f"no {origin} worker in the box at the camp")
+    await _handle_press(
+        {"key": _HANDS_GROUP, "modifiers": ["ctrl"], "own_group": True, "opens_menu": True},
+        f"Keep the movers ({intent})",
+    )
+    if not await show(reached):
+        return failed(f"no view of the {kind} camp")
+    target = await _gather_target_in_reach(kind, (width / 2, height / 2))
+    if target is None:
+        return failed(f"no {kind} in reach at its camp")
+    await _handle_press(
+        {"key": _HANDS_GROUP, "own_group": True, "opens_menu": True, "keeps_view": True},
+        f"Select the movers ({intent})",
+    )
+    ledger.selected_unit, ledger.group_selected = None, True
+    log.info("crew_moved", source=origin, resource=kind, wanted=count, boxed=boxed)
+    result = await _order_to_gather(target, kind, origin, intent)
+    ledger.group_selected = False
+    return result
 
 
 async def _select_worker(
@@ -7423,7 +7477,7 @@ async def _box_builders(
     left, top, right, bottom = around.x0, around.y0, around.x1, around.y1
     cutters = current_ledger().worker_counts.get("wood")
     counted = _preview_capture_fn is not None  # Then who is too many leaves again.
-    if (len(group) < count or widen) and kind == "wood" and (
+    if (widen or (len(group) < count and kind == "wood")) and (
         counted or cutters is None or cutters >= 2 * count
     ):
         # With fewer cutters the wider box took all ten, and wood ran out (match YY).
@@ -7673,6 +7727,9 @@ async def _handle_send_crowd(action_dict: dict[str, object], intent: str) -> Act
     found = await asyncio.to_thread(resource_places, frame, kind)
     places = _places_in_reach(found)
     log.info("crowd_places", kind=kind, idle=before, shown=len(found), in_reach=len(places))
+    if not places and kind == "wood" and _camp_view(kind) is not None:
+        # The minimap showed no forest though one stood by the camp (25 December).
+        return await _send_idle_group(kind, intent, least=1)
     if not places:
         ledger.defer_action(crowd_action(kind), _GROUP_RETRY_SECONDS, f"no {kind} in reach")
         return ActionResult(False, f"the minimap shows no {kind} near the base")

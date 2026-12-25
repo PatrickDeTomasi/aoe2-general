@@ -195,6 +195,19 @@ def test_a_working_villager_is_offered_a_move_to_the_short_resource() -> None:
     ]
 
 
+def test_spare_miners_are_offered_the_wood_as_a_group_from_any_view() -> None:
+    """From the Town Center no miner is in view, and no move was offered for five minutes."""
+    town = _castle_base(
+        villager_jobs={"food": 22, "wood": 10, "gold": 60, "stone": 4},
+        visible_classes=frozenset({"town_center"}),
+        buildings_seen=frozenset({"lumber_camp", "mining_camp"}),
+    )
+    move = next(c for c in feasible_candidates(town) if c.id == "reassign_to_wood").render()[0]
+    assert (move["source"], move["count"]) == ("gold", 6)
+    no_camp = replace(town, buildings_seen=frozenset({"mining_camp"}))
+    assert "reassign_to_wood" not in _ids(no_camp)
+
+
 @pytest.mark.parametrize(
     "facts",
     [

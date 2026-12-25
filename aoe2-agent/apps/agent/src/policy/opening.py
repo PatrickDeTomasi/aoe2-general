@@ -901,6 +901,9 @@ def _spare_miners(state: PolicyState, possible: Collection[str]) -> str | None:
     lacks = {kind: wanted[kind] - jobs.get(kind, 0) for kind in ("wood", "food")}
     short = sorted((k for k in lacks if lacks[k] >= _LEAST_MOVE), key=lambda k: -lacks[k])
     orders = [f"reassign_to_{kind}" for kind in short]
+    # As a group they go from camp to camp, to the wood; new farms take their hands there.
+    if "reassign_to_wood" in possible:
+        orders.append("reassign_to_wood")
     return next((order for order in orders if order in possible), next(iter(orders), None))
 
 

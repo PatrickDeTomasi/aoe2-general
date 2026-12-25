@@ -358,7 +358,10 @@ def eligible(spec: ActionSpec, state: PolicyState) -> bool:
     if spec.kind == "reassign" and (
         not state.spatial_valid
         or state.assignment_pending
-        or _reassignment_source(cast("ResourceKind", spec.subject), state) is None
+        or (
+            _reassignment_source(cast("ResourceKind", spec.subject), state) is None
+            and not _spare_crew(cast("ResourceKind", spec.subject), state)
+        )
     ):
         return False
     if spec.kind == "attack" and not _can_attack(spec.subject, state):
@@ -418,6 +421,28 @@ def _sighting_text(sighting: EnemySighting) -> str:
     if sighting.distance is None:
         return size
     return f"It is {sighting.distance:.2f} map widths from your base. {size}"
+
+
+# Spare miners that make a group, and the most that go at once.
+_CREW_LEAST, _CREW_MOST = 2, 6
+
+
+def _spare_crew(target: ResourceKind, state: PolicyState) -> int:
+    """How many miners nobody needs can go to the wood together, from camp to camp.
+
+    Eight mined where three and then none were wanted: from the Town Center no miner was in
+    view, so no move was even offered for five game minutes (25 December).
+    """
+    if (
+        target != "wood"
+        or state.allocation is None
+        or any(kind not in state.villager_jobs for kind in kinds_now(state))
+        or not {"lumber_camp", "mining_camp"} <= state.buildings_seen
+    ):
+        return 0
+    staffed = sum(state.villager_jobs.values())
+    spare = int(state.villager_jobs.get("gold", 0) - state.allocation.share("gold") * staffed)
+    return min(spare, _CREW_MOST) if spare >= _CREW_LEAST else 0
 
 
 def _reassignment_source(target: ResourceKind, state: PolicyState) -> ResourceKind | None:
@@ -614,12 +639,16 @@ def candidate_for(spec: ActionSpec, state: PolicyState) -> ActionCandidate:
             },
         )
     elif spec.kind == "reassign":
-        source = _reassignment_source(cast("ResourceKind", spec.subject), state)
+        crew = _spare_crew(cast("ResourceKind", spec.subject), state)
+        source = "gold" if crew else _reassignment_source(cast("ResourceKind", spec.subject), state)
         if source is None:
             raise ValueError(f"{spec.id} offered with no villager due to move")
         description = f"{description} Now that is {source}."
         commands = (
-            {"type": "reassign", "source": source, "resource": spec.subject, "intent": spec.id},
+            {
+                "type": "reassign", "source": source, "resource": spec.subject,
+                "intent": spec.id, **({"count": crew} if crew else {}),
+            },
         )
     elif spec.kind == "attack" and spec.subject in ENEMY_COLORS:
         description = " ".join((description, *_attack_texts(spec.subject, state)))

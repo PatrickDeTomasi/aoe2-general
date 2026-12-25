@@ -520,6 +520,7 @@ class ReassignAction(BaseModel):
     type: Literal["reassign"]
     source: Literal["food", "wood", "gold", "stone"]
     resource: Literal["food", "wood", "gold", "stone"]
+    count: int | None = None  # So many together, from the camp of the one to the other's.
     intent: str = ""
 
 

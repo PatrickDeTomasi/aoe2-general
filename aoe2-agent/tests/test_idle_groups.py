@@ -244,6 +244,29 @@ def test_cutters_hidden_by_a_jungle_are_boxed_around_the_camp(
     assert left < 960 - 150 and right > 960 + 150 and top < 540 - 150 and bottom > 540 + 150
 
 
+def test_spare_miners_move_to_the_wood_together(fake_pyautogui, monkeypatch):  # noqa: F811
+    """None of eight in a crowd at the mine could be clicked."""
+    game = _Game(fake_pyautogui, monkeypatch, view=[_box("oak", "tree", 1100, 500)])
+    drags = []
+
+    async def drag(start, end):
+        drags.append((start, end))
+
+    async def trim(most):
+        return most
+
+    monkeypatch.setattr(ex, "_drag_mouse", drag)
+    monkeypatch.setattr(ex, "_trim_selection", trim)
+    _run(game.look())
+    ledger = ex.current_ledger()
+    ledger.worker_counts = {"food": 8, "wood": 7, "gold": 8, "stone": 0}
+    ledger.buildings_confirmed |= {"lumber_camp", "mining_camp"}
+    _run(ex.execute_action({"type": "reassign", "source": "gold", "resource": "wood", "count": 5}))
+    assert len(drags) == 1
+    clicks = [args for name, args, *_ in fake_pyautogui.calls if name == "rightClick"]
+    assert len(clicks) == 1
+
+
 def test_a_farm_by_two_selected_hands_is_not_refused_at_the_last_click(
     fake_pyautogui, monkeypatch  # noqa: F811
 ):

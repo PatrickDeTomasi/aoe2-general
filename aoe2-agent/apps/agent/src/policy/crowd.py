@@ -30,6 +30,9 @@ FILL_FARMS = "fill_farms"
 BUILD_WALLS = "build_walls"
 # The first ring takes the 200 stone of the start. The town must feed five builders less.
 _WALLS_FROM = 24
+# With 8 farming and 7 cutting wood the ring took four villagers and 179 wood at 14:53, and
+# the town stood still until the enemy was an age ahead (25 December).
+_FED_BEFORE_WALLS, _CUTTERS_BEFORE_WALLS = 12, 10
 _WALL_STONE, _WALL_WOOD = 150, 60
 _TRAINING_MEANWHILE, _GROWS_UP_TO, _VILLAGER_FOOD = 2, 32, 50
 _PATCH_STONE = 0  # Palisades fill the gaps too.
@@ -107,6 +110,8 @@ def walls_order(state: PolicyState) -> ActionCandidate | None:
         or not state.age_known
         or (state.villagers or 0) < _WALLS_FROM
         or state.bell_rung
+        or state.villager_jobs.get("food", _FED_BEFORE_WALLS) < _FED_BEFORE_WALLS
+        or state.villager_jobs.get("wood", _CUTTERS_BEFORE_WALLS) < _CUTTERS_BEFORE_WALLS
         or BUILD_WALLS in state.suppressed_actions
         or state.uncommitted("stone") < (_WALL_STONE if first else _PATCH_STONE)
         or state.uncommitted("wood") < _WALL_WOOD + replant_wood(state)
