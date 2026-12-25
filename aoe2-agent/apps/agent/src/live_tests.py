@@ -719,6 +719,82 @@ def _side(events: Events) -> Result:
     return None if len(done) < 10 else (sum(done) >= 0.8 * len(done), f"{sum(done)} of {len(done)}")
 
 
+def _blind_opening(events: Events) -> dict[str, Any] | None:
+    """The `opening_played` of a match the agent joined as it appeared."""
+    seen = [e for e in _of(events, "start_signal") if e.get("fresh") and e.get("witnessed")]
+    played = _of(events, "opening_played")
+    return played[-1] if seen and played else None
+
+
+def _milestones(*limits: tuple[str, float]) -> Callable[[Events], Result]:
+    """Each milestone of the opening within its real seconds of the start signal."""
+    def check(events: Events) -> Result:
+        if _blind_opening(events) is None:
+            return None
+        reached = {e["name"]: e["seconds"] for e in _of(events, "opening_milestone")}
+        said = ", ".join(
+            f"{name} {reached.get(name, 'never')} (limit {limit:g} s)" for name, limit in limits
+        )
+        return all(reached.get(name, 1e9) <= limit for name, limit in limits), said
+    return check
+
+
+def _opening_whole(events: Events) -> Result:
+    played = _blind_opening(events)
+    if played is None:
+        return None
+    lost = len(_of(events, "opening_keys_lost"))
+    said = (
+        f"{played['villagers_queued']} villagers, {played['builders']} builders, "
+        f"stopped '{played['stopped']}', keys lost {lost}"
+    )
+    return not played["stopped"] and played["house"] and not lost, said
+
+
+def _opening_idle_after_house(events: Events) -> Result:
+    """The house's builders go on to the food queued behind it."""
+    if _blind_opening(events) is None:
+        return None
+    started = _of(events, "opening_played")[-1]["at"]
+    idle = [
+        e["idle_count"] for e in _of(events, "ocr_readings")
+        if started + 3 <= e["at"] <= started + 45 and isinstance(e.get("idle_count"), int)
+    ]
+    if len(idle) < 20:
+        return None
+    share = sum(count > 0 for count in idle) / len(idle)
+    return share < 0.1, f"a villager stood idle in {share:.0%} of the readings"
+
+
+def _opening_builds(events: Events) -> Result:
+    """No mill, camp or house try fails in the first three game minutes."""
+    if _blind_opening(events) is None:
+        return None
+    started = _of(events, "opening_played")[-1]["at"]
+    tried = [
+        e for e in _of(events, "act_execution_outcome")
+        if str(e["action"]) in ("build_house", "build_mill", "build_lumber_camp")
+        and e["at"] - started <= 90
+    ]
+    if not tried:
+        return None
+    failed = [str(e["action"]) for e in tried if not e["success"]]
+    return not failed, f"{len(failed)} of {len(tried)} failed: {', '.join(failed) or 'none'}"
+
+
+def _town_center_busy(events: Events) -> Result:
+    found = [e for e in _of(events, "opening_summary") if e["at_mark"] == 300]
+    if not found:
+        return None
+    first = found[0]
+    share = first["tc_idle_seconds"] / max(first["game_time"], 1)
+    return share < 0.1, (
+        f"idle {first['tc_idle_seconds']} s of {first['game_time']} s, villagers idle "
+        f"{first['villager_idle_seconds']} s, {first['orders_per_minute']} inputs a minute"
+    )
+
+
+_D_OPENING = "2026-12-25"
 TESTS: tuple[LiveTest, ...] = (
     LiveTest("setup-hold", _D, "Match setup hardly holds up play", "Play starts within 0.7 s of the first key", _held_play),
     LiveTest("setup-time", _D, "Clock, scores and players are read quickly beside play", "Done within 5 s",
@@ -840,6 +916,15 @@ TESTS: tuple[LiveTest, ...] = (
     LiveTest("no-bare-sites", _D, "Every paid building is finished", "No foundation stands bare for a minute, also under the army window ('crew_sent')"),
     LiveTest("room-first", _D, "A full town gets its house first", "The town never stays at its population limit for a minute with wood in the bank"),
     LiveTest("dense-forest", _D, "Idle villagers find the forests on the minimap", "'crowd_places' shows wood in reach on a desert map"),
+    LiveTest("opening-first-key", _D_OPENING, "The first key follows the first picture of the match", "first_key within 0.3 s, started before the match loaded", _milestones(("first_key", 0.3))),
+    LiveTest("opening-working", _D_OPENING, "Villagers are queued and all at work at once", "Both within 2.5 s", _milestones(("villagers_queued", 2.5), ("all_starting_villagers_working", 2.5))),
+    LiveTest("opening-house", _D_OPENING, "The first house is ordered and paid at once", "first_house_placed within 5 s", _milestones(("first_house_placed", 5.0))),
+    LiveTest("opening-whole", _D_OPENING, "The blind opening runs to its end with every key taken", "A house, nothing stopped, no key pressed again", _opening_whole),
+    LiveTest("opening-queued", _D_OPENING, "The builders go to the food when the house is done", "Shift-queued: nobody idle in the first 45 s", _opening_idle_after_house),
+    LiveTest("opening-builds", _D_OPENING, "No early mill, camp or house try fails", "Builders are selected by key, not clicked in the crowd", _opening_builds),
+    LiveTest("opening-tc-idle", _D_OPENING, "The Town Center stands idle under a tenth of the first five minutes", "'opening_summary' at 300", _town_center_busy),
+    LiveTest("opening-resume", _D_OPENING, "Started during a match, no blind key is pressed", "'start_signal' shows fresh false and there is no 'opening_played'"),
+    LiveTest("opening-takeover", _D_OPENING, "Taking over during the opening stops it at once", "Ask to play in the first two seconds: no further key, then give the controls back"),
 )
 
 
