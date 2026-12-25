@@ -391,7 +391,7 @@ def choose(
     if queued:
         return Choice(queued, "queue")
     if building == "town_center":
-        spots = [t for t in town_center_spots(snapshot) if also is None or also(t)]
+        spots = town_center_spots(snapshot, also=also)
         return Choice(spots, "on_demand")
     if serves and view is not None and math.dist(view, around) > _FAR_CAMP:
         found = camp_spots(
@@ -410,9 +410,12 @@ def choose(
     return Choice([(x + around[0], y + around[1]) for x, y in ranked], "on_demand")
 
 
-def town_center_spots(snapshot: MapSnapshot, *, limit: int = 6) -> list[Tile]:
+def town_center_spots(
+    snapshot: MapSnapshot, *, limit: int = 6, also: Callable[[Tile], bool] | None = None
+) -> list[Tile]:
     """Where the next Town Center serves the most: by gold, stone and forest, with room for
-    its farms, away from the others."""
+    its farms, away from the others. `also` judges each place before the best are taken: of
+    the map's six best none lay in the view that had been moved to the first (25 December)."""
     towns = [b.tile for b in snapshot.buildings if b.name == "town_center" and not b.enemy]
 
     def new(cell: Cell) -> bool:
@@ -430,8 +433,10 @@ def town_center_spots(snapshot: MapSnapshot, *, limit: int = 6) -> list[Tile]:
     candidates = {
         (float(i + a), float(j + b))
         for i, j in seeds.values()
-        for a, b in product(range(-8, 9, 2), repeat=2)
+        for a, b in product(range(-8, 9, 2 if also is None else 1), repeat=2)
     }
+    if also is not None:
+        candidates = {tile for tile in candidates if also(tile)}
     base = site_of(snapshot)
     blocked = set(base.blocked) | snapshot.water
     for cells in by_kind.values():

@@ -380,3 +380,29 @@ def test_berries_on_a_known_mine_are_taken_for_the_mine():
     keeper.snapshot = _snapshot(resources=mine)
     assert look("berry_bush") == {"gold_mine"}
     assert look("tree") == {"tree"}
+
+
+def test_a_town_center_is_found_in_the_view_that_went_there():
+    """None of the map's six best places lay in the view, though there was room."""
+    best = build_planner.town_center_spots(_snapshot())
+    free = [t for t in build_planner.town_center_spots(_snapshot(), limit=99) if t not in best]
+    aside = free[-1]
+
+    def in_view(tile):
+        return math.dist(tile, aside) <= 1.5
+
+    assert not any(map(in_view, best))
+    found = build_planner.choose(_snapshot(), build_planner.Plan(), "town_center", also=in_view)
+    assert found.tiles and all(map(in_view, found.tiles))
+
+
+@pytest.mark.usefixtures("fake_pyautogui")
+def test_a_camp_the_map_offers_needs_no_tree_seen_by_the_detector():
+    _see_home()
+    ledger = ex.current_ledger()
+    ex.observe_age("Dark Age")
+    ledger.resources = {"food": 200, "wood": 400, "gold": 100, "stone": 200}
+    ledger.selected_unit = "villager"
+    assert "no tree" in ex.build_rejection("r", "camp")
+    ledger.map_offers = {(500, 500): ("lumber_camp", (10.0, 4.0), "queue")}
+    assert "no tree" not in (ex.build_rejection("r", "camp") or "")

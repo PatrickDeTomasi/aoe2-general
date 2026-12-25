@@ -3132,9 +3132,16 @@ def _rejection_reason(building_key: str, menu: str) -> str | None:
         return f"{cls} unavailable: requires completed {', '.join(sorted(missing))}"
     if shortfall := _cost_shortfall(BUILDINGS[(menu, building_key)]):
         return shortfall
+    # The planner found the forest on the map, and the game's preview took the place; twice in
+    # one match the camp was still given up, as the detector saw no tree (25 December).
+    ledger = current_ledger()
+    planned = ledger.selected_unit == "villager" and any(
+        offer[0] == cls for offer in ledger.map_offers.values()
+    )
     if (
         menu == ECON_MENU
         and building_key in _RESOURCE_REQUIRED_KEYS
+        and not planned
         and _resource_anchor(building_key) is None
     ):
         classes = ", ".join(sorted(_BUILD_ANCHOR_CLASSES[building_key]))
@@ -3143,7 +3150,9 @@ def _rejection_reason(building_key: str, menu: str) -> str | None:
             "away from its resource carries nothing; wait for the view to show one"
         )
     spec, state = BUILDINGS[(menu, building_key)], ledger_policy_state()
-    ledger = current_ledger()
+    if planned and menu == ECON_MENU and building_key in _RESOURCE_REQUIRED_KEYS:
+        beside = _BUILD_ANCHOR_CLASSES[building_key]
+        state = replace(state, visible_classes=state.visible_classes | beside)
     several = ledger.farm_hands > 1 and ledger.selected_unit is None  # No name in the panel.
     if ledger.selected_unit == "villager" or ledger.group_selected or several:
         # The builder is selected already. The remembered view of the Town Center shows no
